@@ -8,11 +8,25 @@ on:
 permissions:
   contents: write
 
+# 同一个 tag 只保留最新一次运行，重复触发时自动取消旧的
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    # macOS 的 GitHub 托管 runner 是最紧俏的池子，排队十几分钟属于正常现象。
+    # 如果这里长时间 Queued：手动 Cancel 再 Re-run（见 README「发版」一节）。
     runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          sw_vers
+          xcodebuild -version || true
+          echo "arch: $(uname -m)"
 
       - name: 拉取 scrcpy 二进制
         run: ./scripts/fetch-scrcpy.sh --download
