@@ -555,17 +555,6 @@ struct ContentView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                if model.wakeHint && model.wirelessDevices.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "lightbulb.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                        Text("手机可能已息屏，点亮屏幕后重试")
-                            .font(.system(size: 9.5))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .foregroundStyle(Theme.warn)
-                }
-
                 HStack(spacing: 6) {
                     Button("连接") { model.connectWireless() }
                         .buttonStyle(PillButtonStyle(kind: .primary, compact: true))

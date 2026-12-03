@@ -411,7 +411,7 @@ final class AppModel: ObservableObject {
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
         if wakeHint, wirelessDevices.isEmpty {
-            hint = "手机可能已息屏：点亮屏幕、保持解锁状态，再点「连接」或「开始探测」"
+            hint = "手机可能已息屏，点亮屏幕后重试"
             return
         }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
@@ -868,7 +868,7 @@ final class AppModel: ObservableObject {
         if ready.isEmpty {
             if !discovered.isEmpty {
                 wakeHint = true
-                hint = "找到了 adb 端口但连不上：手机大概率息屏了，点亮屏幕后再试"
+                hint = "扫到端口但连不上，手机可能已息屏"
                 scanPhase = "找到设备但连不上（可能息屏）"
                 append("💡 提示：端口能扫到但连不上，手机大概息屏了 —— 点亮屏幕后再试")
                 busy = false
