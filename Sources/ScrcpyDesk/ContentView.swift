@@ -11,6 +11,8 @@ enum Theme {
     static let violet = Color(red: 0.55, green: 0.47, blue: 0.94)
     static let violetDeep = Color(red: 0.42, green: 0.33, blue: 0.82)
     static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
+    static let pink   = Color(red: 0.97, green: 0.58, blue: 0.80)   // 淡粉
+    static let plum   = Color(red: 0.70, green: 0.30, blue: 0.62)   // 粉紫（文字/描边）
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
     static let bad    = Color(red: 0.87, green: 0.32, blue: 0.34)
@@ -716,14 +718,14 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.violetDeep)
+                    .foregroundStyle(Theme.plum)
                 Text("关于")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.violetDeep)
+                    .foregroundStyle(Theme.plum)
                 Spacer()
                 Text("v" + appVersion)
                     .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(Theme.violetDeep.opacity(0.75))
+                    .foregroundStyle(Theme.plum.opacity(0.75))
             }
 
             Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
@@ -759,15 +761,15 @@ struct ContentView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
-                    .foregroundStyle(Theme.violetDeep)
+                    .foregroundStyle(Theme.plum)
                     .background(
-                        LinearGradient(colors: [Color.white.opacity(0.92), Color.white.opacity(0.62)],
+                        LinearGradient(colors: [Color.white.opacity(0.94), Color.white.opacity(0.66)],
                                        startPoint: .top, endPoint: .bottom)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Theme.violetDeep.opacity(0.22), lineWidth: 0.8)
+                            .strokeBorder(Theme.plum.opacity(0.26), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
@@ -781,14 +783,14 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Theme.violet.opacity(0.13), Theme.violet.opacity(0.04)],
+                            colors: [Theme.pink.opacity(0.30), Theme.violet.opacity(0.14)],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.62), Theme.violet.opacity(0.12)],
+                            colors: [Color.white.opacity(0.66), Theme.plum.opacity(0.16)],
                             startPoint: .top, endPoint: .bottom
                         ),
                         lineWidth: 1
