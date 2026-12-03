@@ -784,7 +784,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
-            .padding(.bottom, 27)          // 让日志卡底边与左栏提示文字底部齐平
+            .padding(.bottom, 22)          // 按视觉再往下压 5pt（像素对齐后视觉偏高）
             .frame(maxHeight: .infinity)
         }
     }
