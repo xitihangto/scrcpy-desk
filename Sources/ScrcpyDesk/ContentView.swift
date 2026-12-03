@@ -809,37 +809,21 @@ struct ContentView: View {
     private var main: some View {
         VStack(spacing: 0) {
             toolbar
-            GeometryReader { geo in
-                ScrollView {
-                    VStack(spacing: 10) {
-                        deviceGroup
-                        wirelessGroup
-                        scanGroup
-                        qualityGroup
-                        runGroup
-                        Spacer(minLength: 0)
-                        logGroup.frame(height: 140)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 22)
-                    // 内容不足一屏时把高度撑到视口，日志卡才能贴到底；
-                    // 内容超过一屏时自然出现滚动，不会像之前那样直接被截断
-                    .frame(minHeight: geo.size.height, alignment: .top)
-                    .background(
-                        GeometryReader { inner in
-                            Color.clear
-                                .onAppear { report(content: inner.size.height, viewport: geo.size.height) }
-                                .onChange(of: inner.size.height) { h in
-                                    report(content: h, viewport: geo.size.height)
-                                }
-                                .onChange(of: geo.size.height) { vh in
-                                    report(content: inner.size.height, viewport: vh)
-                                }
-                        }
-                    )
+            ThinScroll(fillViewport: true, onLayout: { viewport, content in
+                report(content: content, viewport: viewport)
+            }) {
+                VStack(spacing: 9) {
+                    deviceGroup
+                    wirelessGroup
+                    scanGroup
+                    qualityGroup
+                    runGroup
+                    Spacer(minLength: 0)
+                    logGroup.frame(height: 120)
                 }
-                .scrollIndicators(.automatic)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 19)
             }
         }
     }
@@ -1171,7 +1155,7 @@ struct ContentView: View {
     private var logGroup: some View {
         SettingGroup(title: "运行日志", fill: true, crisp: true) {
             ScrollViewReader { proxy in
-                ScrollView {
+                ThinScroll {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
                             Text(line)
@@ -1183,7 +1167,6 @@ struct ContentView: View {
                     }
                     .padding(8)
                 }
-                .frame(minHeight: 70, maxHeight: .infinity)
                 .onChange(of: model.log.count) { count in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(max(0, count - 1), anchor: .bottom)
