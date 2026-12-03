@@ -490,6 +490,7 @@ struct ContentView: View {
             detectCard
             qualityCard
             aboutCard
+            sidebarActions
             hintCard
         }
         .padding(14)
@@ -658,6 +659,19 @@ struct ContentView: View {
             )
     }
 
+    /// 放在关于卡外面：清除记录 / 重置 App
+    private var sidebarActions: some View {
+        HStack(spacing: 8) {
+            Button("清除 IP 记录") { model.forgetRecord() }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(model.record == nil)
+            Spacer(minLength: 0)
+            Button("重置 App") { showResetConfirm = true }
+                .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
+        }
+        .padding(.horizontal, 2)
+    }
+
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
@@ -737,15 +751,6 @@ struct ContentView: View {
                     )
             }
             .buttonStyle(.plain)
-
-            HStack(spacing: 6) {
-                Button("清除 IP 记录") { model.forgetRecord() }
-                    .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.record == nil)
-                Spacer(minLength: 0)
-                Button("重置 App") { showResetConfirm = true }
-                    .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
-            }
         }
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
