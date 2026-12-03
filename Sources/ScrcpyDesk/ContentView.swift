@@ -484,16 +484,19 @@ struct ContentView: View {
     // MARK: 左栏
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            brand
-            statusCard
-            detectCard
-            qualityCard
-            aboutCard
-            sidebarActions
-            hintCard
+        ThinScroll(fillViewport: true) {
+            VStack(alignment: .leading, spacing: 12) {
+                brand
+                statusCard
+                detectCard
+                qualityCard
+                aboutCard
+                sidebarActions
+                hintCard
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
         .background(
             LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
                            startPoint: .top, endPoint: .bottom)
@@ -872,7 +875,6 @@ struct ContentView: View {
             }) {
                 VStack(spacing: 9) {
                     deviceGroup
-                    wirelessGroup
                     scanGroup
                     qualityGroup
                     runGroup
@@ -911,77 +913,79 @@ struct ContentView: View {
             } else {
                 ForEach(Array(model.devices.enumerated()), id: \.element.id) { idx, d in
                     if idx > 0 { RowDivider() }
-                    InfoRow(icon: d.isUSB ? "cable.connector" : "wifi",
-                            tint: d.isUSB ? Theme.amber : Theme.accent,
-                            title: model.displayName(for: d), value: d.serial) {
-                        HStack(spacing: 6) {
-                            Chip(text: d.online ? "在线" : d.state,
-                                 tint: d.online ? Theme.ok : Theme.bad, filled: false)
-                            if model.wirelessDevices.count > 1 && !d.isUSB && d.online {
-                                let picked = model.activeSerial == d.serial
-                                Button(picked ? "已选" : "选用") { model.choose(d.serial) }
-                                    .buttonStyle(PillButtonStyle(compact: true))
-                                    .disabled(picked)
-                            }
-                        }
-                    }
+                    deviceRow(d)
                 }
+            }
+            // 记录里的地址和在线设备不一致时才提示，避免重复展示同一个 IP
+            if let rec = model.record, !model.recordIsLive {
+                RowDivider()
+                recordRow(rec)
             }
         }
     }
 
-    private var wirelessGroup: some View {
-        SettingGroup(title: "无线") {
-            wirelessSummary
-        }
-    }
-
-    /// 记录 IP / 来源 / 更新时间：横排三列
-    private var wirelessSummary: some View {
-        HStack(alignment: .center, spacing: 0) {
-            summaryCell(icon: "network", tint: model.recordIsLive ? Theme.ok : Theme.accent,
-                        title: model.recordIsLive ? "当前 IP" : "上次记录",
-                        value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录",
-                        mono: true)
-            vHairline
-            summaryCell(icon: "arrow.down.left.arrow.up.right", tint: Theme.mint, title: "来源",
-                        value: model.record.map { $0.source == "usb" ? "USB 探测" : "连接回填" } ?? "—",
-                        mono: false)
-            vHairline
-            summaryCell(icon: "clock", tint: .secondary, title: "更新时间",
-                        value: model.record?.updated ?? "—",
-                        mono: true)
+    private func deviceRow(_ d: Device) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: d.isUSB ? "cable.connector" : "wifi")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(d.isUSB ? Theme.amber : Theme.accent)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.displayName(for: d))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
+                    Text(verbatim: "SN \(k.serial)" + (k.android.isEmpty ? "" : " · Android \(k.android)"))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            Text(verbatim: d.serial)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Chip(text: d.online ? "在线" : d.state,
+                 tint: d.online ? Theme.ok : Theme.bad, filled: false)
+            if model.wirelessDevices.count > 1 && !d.isUSB && d.online {
+                let picked = model.activeSerial == d.serial
+                Button(picked ? "已选" : "选用") { model.choose(d.serial) }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(picked)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 
-    private func summaryCell(icon: String, tint: Color, title: String, value: String, mono: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-            Text(verbatim: value)
-                .font(.system(size: mono ? 11.5 : 12, weight: .medium, design: mono ? .monospaced : .default))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .textSelection(.enabled)
+    private func recordRow(_ rec: DeviceRecord) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Text("上次记录")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Text(verbatim: "\(rec.ip):\(rec.port)")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            Text(verbatim: "· \(rec.source == "usb" ? "USB 探测" : "连接回填") · \(rec.updated.suffix(8))")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
-    private var vHairline: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1, height: 28)     // 固定高度：Rectangle 默认高度贪婪，会把整组撑高
-            .padding(.horizontal, 9)
+    /// 只有一台、已识别且已选定 → 列表收起（信息已在上面「设备」行里），需要时才展开
+    private var showScanList: Bool {
+        if model.scanRunning { return true }
+        if model.discovered.count > 1 { return true }
+        if model.discovered.contains(where: { !$0.verified }) { return true }
+        return false
     }
 
     private var scanGroup: some View {
@@ -1030,7 +1034,7 @@ struct ContentView: View {
             .padding(.bottom, 9)
             }
 
-            if !model.discovered.isEmpty {
+            if showScanList {
                 RowDivider()
                 ForEach(model.discovered) { dev in
                     discoveredRow(dev)

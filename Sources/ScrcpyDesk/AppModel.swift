@@ -887,6 +887,13 @@ final class AppModel: ObservableObject {
         if let data = try? enc.encode(known) { try? data.write(to: knownURL) }
     }
 
+    /// 查缓存里的机型信息（按 adb 序列号或上次 IP 匹配）
+    func knownInfo(for serial: String) -> KnownDevice? {
+        if let k = known[serial] { return k }
+        let ip = String(serial.split(separator: ":").first ?? "")
+        return known.values.first { $0.serial == serial || $0.lastIP == ip }
+    }
+
     /// 设备行的显示名：优先用缓存里的「品牌 + 型号」（adb 的 model 字段只有型号）
     func displayName(for dev: Device) -> String {
         let ip = String(dev.serial.split(separator: ":").first ?? "")

@@ -9,7 +9,7 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 880, idealWidth: 940, minHeight: 620, idealHeight: 900)
+                .frame(minWidth: 960, idealWidth: 1040, minHeight: 640, idealHeight: 780)
                 .onAppear {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
@@ -43,6 +43,18 @@ struct ScrcpyDeskApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+
+    /// 首次启动给一个 4:3 的初始窗口（之后用户自己调过尺寸就不再干预）
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let key = "didSetInitialWindow"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+            win.setContentSize(NSSize(width: 1040, height: 780))
+            win.center()
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
