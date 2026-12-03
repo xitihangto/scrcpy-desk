@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: - 视觉主题（淡雅 + 水晶玻璃）
 
@@ -6,6 +7,7 @@ enum Theme {
     static let accent = Color(red: 0.36, green: 0.42, blue: 0.95)
     static let mint   = Color(red: 0.16, green: 0.68, blue: 0.52)
     static let amber  = Color(red: 0.92, green: 0.60, blue: 0.20)
+    static let amberDeep = Color(red: 0.60, green: 0.38, blue: 0.03)
     static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
@@ -319,6 +321,7 @@ struct GlassSegmented: View {
 
 struct SettingGroup<Content: View>: View {
     let title: String
+    var fill: Bool = false
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -343,7 +346,9 @@ struct SettingGroup<Content: View>: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
+                .frame(maxHeight: fill ? .infinity : nil)
         }
+        .frame(maxHeight: fill ? .infinity : nil)
     }
 }
 
@@ -437,6 +442,7 @@ struct ContentView: View {
             detectCard
             qualityCard
             Spacer(minLength: 0)
+            aboutCard
             hintCard
         }
         .padding(14)
@@ -523,23 +529,91 @@ struct ContentView: View {
 
     private var qualityCard: some View {
         GlassPanel(tint: Theme.amber) {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.amber)
-                    Text("当前画质").font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.amberDeep)
+                    Text("当前画质")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                     Spacer()
                 }
-                HStack(spacing: 5) {
-                    Chip(text: sizeLabels[max(0, sizeValues.firstIndex(of: model.prefs.maxSize) ?? 0)], tint: Theme.amber)
-                    Chip(text: model.prefs.bitrate, tint: Theme.amber)
-                    Chip(text: model.prefs.codec == "h265" ? "H.265" : "H.264", tint: Theme.amber)
+                HStack(spacing: 6) {
+                    metricPill(sizeLabels[max(0, sizeValues.firstIndex(of: model.prefs.maxSize) ?? 0)])
+                    metricPill(model.prefs.bitrate)
+                    metricPill(model.prefs.codec == "h265" ? "H.265" : "H.264")
                 }
                 Text("在右侧「画质与参数」里调整")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// 白底深琥珀字，比同色系胶囊清楚得多
+    private func metricPill(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(Theme.amberDeep)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                LinearGradient(colors: [Color.white.opacity(0.88), Color.white.opacity(0.52)],
+                               startPoint: .top, endPoint: .bottom)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Theme.amberDeep.opacity(0.20), lineWidth: 0.8)
+            )
+    }
+
+    private var aboutCard: some View {
+        GlassPanel(tint: Theme.accent) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("关于")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("v" + appVersion)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text("@xitihangto")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .textSelection(.enabled)
+                }
+                Text("仓库 scrcpy-desk · 基于 scrcpy \(model.version)")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    openRepo()
+                } label: {
+                    Label("在 GitHub 上查看", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .padding(.top, 1)
+            }
+        }
+    }
+
+    private var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }
+
+    private func openRepo() {
+        if let url = URL(string: "https://github.com/xitihangto/scrcpy-desk") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -587,16 +661,17 @@ struct ContentView: View {
     private var main: some View {
         VStack(spacing: 0) {
             toolbar
-            ScrollView {
-                VStack(spacing: 14) {
-                    deviceGroup
-                    wirelessGroup
-                    qualityGroup
-                    runGroup
-                    logGroup
-                }
-                .padding(16)
+            VStack(spacing: 12) {
+                deviceGroup
+                wirelessGroup
+                qualityGroup
+                runGroup
+                logGroup                 // 撑满剩余高度，底边与左栏提示对齐
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 24)          // 让日志卡底边与左栏提示文字底边齐平
+            .frame(maxHeight: .infinity)
         }
     }
 
@@ -786,7 +861,7 @@ struct ContentView: View {
     }
 
     private var logGroup: some View {
-        SettingGroup(title: "运行日志") {
+        SettingGroup(title: "运行日志", fill: true) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
@@ -800,7 +875,7 @@ struct ContentView: View {
                     }
                     .padding(8)
                 }
-                .frame(height: 96)
+                .frame(minHeight: 70, maxHeight: .infinity)
                 .onChange(of: model.log.count) { count in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(max(0, count - 1), anchor: .bottom)

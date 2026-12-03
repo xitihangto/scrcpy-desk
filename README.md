@@ -99,6 +99,12 @@ e["SCRCPY_SERVER_PATH"] = <app>/Contents/Resources/bin/scrcpy-server
 
 这样即使系统里装了别的版本 adb 也不会打架。
 
+## 作者
+
+- GitHub：[@xitihangto](https://github.com/xitihangto)
+- 仓库：[xitihangto/scrcpy-desk](https://github.com/xitihangto/scrcpy-desk)
+- 仅供个人自用，基于 [scrcpy](https://github.com/Genymobile/scrcpy)（Apache-2.0）二次封装
+
 ## 已知限制
 
 - 华为 P50 / HarmonyOS 4.2 没有「无线调试」开关，手机重启后 `adb tcpip 5555` 失效，需要插一次线（点「探测 IP 并切无线」）
