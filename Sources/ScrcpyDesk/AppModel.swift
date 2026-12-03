@@ -193,7 +193,8 @@ final class AppModel: ObservableObject {
                 self.devices = list
                 self.identifyOnline(list)
                 if before != after {
-                    self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(after.isEmpty ? "无" : after.joined(separator: ", "))")
+                    let names = list.map { "\(self.displayName(for: $0))(\($0.serial))" }
+                    self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
                 }
                 self.syncTarget()
                 self.autoUSBIfNeeded()
@@ -884,6 +885,18 @@ final class AppModel: ObservableObject {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(known) { try? data.write(to: knownURL) }
+    }
+
+    /// 设备行的显示名：优先用缓存里的「品牌 + 型号」（adb 的 model 字段只有型号）
+    func displayName(for dev: Device) -> String {
+        let ip = String(dev.serial.split(separator: ":").first ?? "")
+        func compose(_ k: KnownDevice) -> String {
+            let parts = [k.brand, k.model].filter { !$0.isEmpty }
+            return parts.isEmpty ? dev.serial : parts.joined(separator: " ")
+        }
+        if let k = known[dev.serial] { return compose(k) }
+        if let k = known.values.first(where: { $0.serial == dev.serial || $0.lastIP == ip }) { return compose(k) }
+        return dev.model.isEmpty ? dev.serial : dev.model
     }
 
     /// 用缓存补全没连上的设备的展示信息

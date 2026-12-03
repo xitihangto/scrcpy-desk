@@ -594,7 +594,7 @@ struct ContentView: View {
 
                 if let usb = model.usbDevice {
                     HStack(spacing: 4) {
-                        Text(usb.label)
+                        Text(model.displayName(for: usb))
                             .font(.system(size: 10.5, weight: .medium))
                         Text(verbatim: usb.serial)
                             .font(.system(size: 9.5, design: .monospaced))
@@ -913,7 +913,7 @@ struct ContentView: View {
                     if idx > 0 { RowDivider() }
                     InfoRow(icon: d.isUSB ? "cable.connector" : "wifi",
                             tint: d.isUSB ? Theme.amber : Theme.accent,
-                            title: d.label, value: d.serial) {
+                            title: model.displayName(for: d), value: d.serial) {
                         HStack(spacing: 6) {
                             Chip(text: d.online ? "在线" : d.state,
                                  tint: d.online ? Theme.ok : Theme.bad, filled: false)
