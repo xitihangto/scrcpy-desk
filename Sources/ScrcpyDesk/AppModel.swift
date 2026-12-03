@@ -214,6 +214,31 @@ final class AppModel: ObservableObject {
 
     // MARK: 无线连接 / 断开
 
+    /// 连接一个地址；成功后返回设备型号
+    /// 关键：adb server 状态卡死时 connect 会报 "No route to host"（端口其实是开的），
+    /// 这种必须 kill-server 再来一次，否则无论换哪个 IP 都连不上。
+    private func connectCandidate(_ ip: String, port: Int) -> (ok: Bool, model: String) {
+        let addr = "\(ip):\(port)"
+        var r = Shell.run(adbBin, ["connect", addr], timeout: 12)
+        append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        refresh()
+        if let dev = devices.first(where: { $0.serial == addr && $0.online }) {
+            return (true, dev.model)
+        }
+
+        append("第一次没连上，重启 adb server 后再试…")
+        _ = Shell.run(adbBin, ["kill-server"], timeout: 10)
+        usleep(1_200_000)
+        _ = Shell.run(adbBin, ["start-server"], timeout: 10)
+        r = Shell.run(adbBin, ["connect", addr], timeout: 12)
+        append("adb connect（重试）→ \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        refresh()
+        if let dev = devices.first(where: { $0.serial == addr && $0.online }) {
+            return (true, dev.model)
+        }
+        return (false, "")
+    }
+
     func connectWireless() {
         guard let rec = record else {
             hint = "还没有记录过 IP，请插线后点「探测 IP 并切无线」"
@@ -221,28 +246,14 @@ final class AppModel: ObservableObject {
         }
         busy = true
         append("尝试连接 \(rec.ip):\(rec.port) …")
-        let addr = "\(rec.ip):\(rec.port)"
-        var r = Shell.run(adbBin, ["connect", addr], timeout: 12)
-        append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-        refresh()
-
-        if wirelessDevice == nil {
-            // 常见坑：adb server 里残留 offline/坏 transport，表现为 "No route to host"
-            append("第一次没连上，重启 adb server 后再试…")
-            _ = Shell.run(adbBin, ["kill-server"], timeout: 10)
-            usleep(1_500_000)
-            _ = Shell.run(adbBin, ["start-server"], timeout: 10)
-            r = Shell.run(adbBin, ["connect", addr], timeout: 12)
-            append("adb connect（重试）→ \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            refresh()
-        }
-
-        if wirelessDevice == nil {
-            append("旧 IP 连不上，开始扫描本机网段找新 IP…")
-            scanSubnet()
+        let res = connectCandidate(rec.ip, port: rec.port)
+        busy = false
+        if res.ok {
+            hint = "已连接 \(rec.ip):\(rec.port)"
             return
         }
-        busy = false
+        append("记录里的 IP 连不上，开始扫描本机网段找新 IP…")
+        scanSubnet()
     }
 
     // MARK: 网段扫描
@@ -307,14 +318,12 @@ final class AppModel: ObservableObject {
             let ip = hits[idx]
             idx += 1
             append("尝试 \(ip):\(port) …")
-            let r = Shell.run(adbBin, ["connect", "\(ip):\(port)"], timeout: 12)
-            append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            refresh()
+            let res = connectCandidate(ip, port: port)
 
-            if let dev = devices.first(where: { $0.serial == "\(ip):\(port)" && $0.online }) {
+            if res.ok {
                 let rec = DeviceRecord(ip: ip, port: port,
                                        serial_usb: record?.serial_usb ?? "",
-                                       model: dev.model.isEmpty ? (record?.model ?? "") : dev.model,
+                                       model: res.model.isEmpty ? (record?.model ?? "") : res.model,
                                        source: "scan",
                                        updated: Self.stamp())
                 record = rec
