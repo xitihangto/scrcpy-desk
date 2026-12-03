@@ -12,7 +12,8 @@ enum Theme {
     static let violetDeep = Color(red: 0.42, green: 0.33, blue: 0.82)
     static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
     static let pink   = Color(red: 0.97, green: 0.58, blue: 0.80)   // 淡粉
-    static let plum   = Color(red: 0.70, green: 0.30, blue: 0.62)   // 粉紫（文字/描边）
+    static let plum   = Color(red: 0.70, green: 0.30, blue: 0.62)   // 粉紫（描边）
+    static let ink    = Color(red: 0.13, green: 0.12, blue: 0.15)   // 深灰近黑（关于卡文字）
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
     static let bad    = Color(red: 0.87, green: 0.32, blue: 0.34)
@@ -718,19 +719,19 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.plum)
+                    .foregroundStyle(Theme.ink.opacity(0.85))
                 Text("关于")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.plum)
+                    .foregroundStyle(Theme.ink)
                 Spacer()
                 Text("v" + appVersion)
                     .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(Theme.plum.opacity(0.75))
+                    .foregroundStyle(Theme.ink.opacity(0.55))
             }
 
             Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
                 .font(.system(size: 9.5))
-                .foregroundStyle(Color.primary.opacity(0.60))
+                .foregroundStyle(Theme.ink.opacity(0.78))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -745,11 +746,11 @@ struct ContentView: View {
             HStack(spacing: 5) {
                 Text("@xitihangto")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .foregroundStyle(Theme.ink.opacity(0.92))
                     .textSelection(.enabled)
                 Text(verbatim: "· scrcpy \(model.version) · Apache-2.0")
                     .font(.system(size: 9))
-                    .foregroundStyle(Color.primary.opacity(0.45))
+                    .foregroundStyle(Theme.ink.opacity(0.62))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -761,7 +762,7 @@ struct ContentView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
-                    .foregroundStyle(Theme.plum)
+                    .foregroundStyle(Theme.ink.opacity(0.92))
                     .background(
                         LinearGradient(colors: [Color.white.opacity(0.94), Color.white.opacity(0.66)],
                                        startPoint: .top, endPoint: .bottom)
@@ -783,7 +784,7 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Theme.pink.opacity(0.30), Theme.violet.opacity(0.14)],
+                            colors: [Theme.pink.opacity(0.42), Theme.violet.opacity(0.22)],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
@@ -804,10 +805,10 @@ struct ContentView: View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(Theme.violetDeep.opacity(0.65))
+                .foregroundStyle(Theme.plum.opacity(0.70))
             Text(text)
                 .font(.system(size: 9.5))
-                .foregroundStyle(Color.primary.opacity(0.58))
+                .foregroundStyle(Theme.ink.opacity(0.72))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
