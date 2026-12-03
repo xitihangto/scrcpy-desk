@@ -152,6 +152,14 @@ final class AppModel: ObservableObject {
     }
 
     private func updateHint() {
+        // 让探测状态跟实时连接一致，避免出现「都连不上」但其实已经连着的情况
+        if !scanRunning {
+            if let w = wirelessDevice {
+                scanPhase = "已连上 \(w.serial)"
+            } else if scanPhase.hasPrefix("已连上") {
+                scanPhase = "空闲"
+            }
+        }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
         if let w = wirelessDevice, usbDevice != nil {
             hint = "已连无线 \(w.serial)，数据线可以拔了"
@@ -412,7 +420,7 @@ final class AppModel: ObservableObject {
 
             if found.isEmpty {
                 self.scanPhase = "没找到带 adb 的设备"
-                self.hint = "局域网里没有开着 \(port) 的设备。手机 Wi-Fi 断了吗？或插线点「探测 IP」"
+                self.hint = "局域网里没有开着 \(port) 的设备。确认手机亮屏且连着同一个 Wi-Fi，或插线用「USB 插线探测」"
                 self.append("探测结束：0 台")
                 return
             }

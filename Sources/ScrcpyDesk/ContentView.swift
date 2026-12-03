@@ -541,22 +541,23 @@ struct ContentView: View {
                     Image(systemName: "cable.connector")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.mint)
-                    Text("探测 IP").font(.system(size: 11.5, weight: .semibold))
+                    Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    if model.usbDevice != nil { Chip(text: "USB 已插", tint: Theme.mint) }
+                    if model.usbDevice != nil { Chip(text: "已插入", tint: Theme.mint) }
                 }
-                Text("插上数据线后点一下，读出手机 IP 并切成无线。")
+                Text("手机用数据线连上 Mac 后点这里：读出手机的 Wi-Fi IP，切到无线，然后就能拔线。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
                     model.detectAndRecordIP()
                 } label: {
-                    Label("探测并切无线", systemImage: "antenna.radiowaves.left.and.right")
+                    Label(model.usbDevice == nil ? "请先插上数据线" : "探测 IP 并切无线",
+                          systemImage: "cable.connector")
                         .labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                .disabled(model.busy)
+                .disabled(model.busy || model.usbDevice == nil)
             }
         }
     }
@@ -833,15 +834,9 @@ struct ContentView: View {
             wirelessSummary
             RowDivider()
             HStack(spacing: 8) {
-                Button("重新探测") { model.detectAndRecordIP() }
-                    .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.busy)
-                Button("连接") { model.connectWireless() }
-                    .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.busy || model.record == nil)
-                Button("探测局域网") { model.startScan() }
-                    .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.busy || model.scanRunning)
+                Text("连接/断开在左上角；探测设备见下方「局域网探测」")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("清除记录") { model.forgetRecord() }
                     .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
@@ -905,7 +900,7 @@ struct ContentView: View {
         SettingGroup(title: "局域网探测") {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(model.scanRunning ? Theme.accent : (model.scanFound.isEmpty ? Color.secondary.opacity(0.5) : Theme.ok))
+                    .fill(scanDotColor)
                     .frame(width: 6, height: 6)
                 Text(model.scanPhase)
                     .font(.system(size: 11.5))
@@ -932,6 +927,19 @@ struct ContentView: View {
                     .padding(.bottom, 9)
             }
 
+            HStack(spacing: 5) {
+                Image(systemName: "lightbulb")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.warn)
+                Text("探测前请让手机保持亮屏：息屏后系统会限制 Wi-Fi，可能扫不到。")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 9)
+
             if !model.scanFound.isEmpty {
                 RowDivider()
                 ForEach(model.scanFound, id: \.self) { ip in
@@ -939,6 +947,13 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var scanDotColor: Color {
+        if model.scanRunning { return Theme.accent }
+        if model.scanPhase.contains("连不上") || model.scanPhase.contains("没找到") { return Theme.warn }
+        if !model.scanFound.isEmpty { return Theme.ok }
+        return Color.secondary.opacity(0.5)
     }
 
     private func scanRow(_ ip: String) -> some View {
