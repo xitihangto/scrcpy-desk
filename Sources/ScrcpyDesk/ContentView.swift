@@ -474,17 +474,19 @@ struct ContentView: View {
         .ignoresSafeArea()
     }
 
-    private func report(content: CGFloat, viewport: CGFloat) {
+    private func report(_ name: String, content: CGFloat, viewport: CGFloat) {
         guard model.isDemo || ProcessInfo.processInfo.arguments.contains("--measure") else { return }
         let scrollable = content > viewport + 1
-        model.append(String(format: "📐 视口 %.0fpt / 内容 %.0fpt → %@",
-                            viewport, content, scrollable ? "需要滚动（滚动条会出现）" : "一屏放得下"))
+        model.append(String(format: "📐 %@ 视口 %.0fpt / 内容 %.0fpt → %@",
+                            name, viewport, content, scrollable ? "需要滚动" : "一屏放得下"))
     }
 
     // MARK: 左栏
 
     private var sidebar: some View {
-        ThinScroll(fillViewport: true) {
+        ThinScroll(fillViewport: true, onLayout: { viewport, content in
+            report("左栏", content: content, viewport: viewport)
+        }) {
             VStack(alignment: .leading, spacing: 12) {
                 brand
                 statusCard
@@ -698,7 +700,7 @@ struct ContentView: View {
     }
 
     private var aboutCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -712,75 +714,47 @@ struct ContentView: View {
                     .foregroundStyle(Theme.violetDeep.opacity(0.75))
             }
 
-            Text("把 scrcpy 包成图形界面的 macOS 小工具：插线读 IP、切无线、挑画质、一键投屏。")
-                .font(.system(size: 10))
-                .foregroundStyle(Color.primary.opacity(0.62))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Rectangle()
-                .fill(Theme.violetDeep.opacity(0.14))
-                .frame(height: 1)
-
-            HStack(spacing: 5) {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.violetDeep.opacity(0.8))
-                Text("@xitihangto")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.80))
-                    .textSelection(.enabled)
-                Spacer()
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                bullet("插线读 IP，一键切无线")
-                bullet("画质参数自动记住")
-                bullet("运行日志落盘 last.log")
-            }
-            .padding(.vertical, 1)
-
-            HStack(spacing: 5) {
-                Image(systemName: "shippingbox")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.violetDeep.opacity(0.8))
-                Text("scrcpy-desk · scrcpy \(model.version)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.primary.opacity(0.58))
-                    .lineLimit(1)
-                Spacer()
-            }
-
-            Text("仅供个人自用。scrcpy 由 Romain Vimont 开发，Apache-2.0 许可。")
+            Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
                 .font(.system(size: 9.5))
-                .foregroundStyle(Color.primary.opacity(0.45))
+                .foregroundStyle(Color.primary.opacity(0.60))
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                Text("@xitihangto")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .textSelection(.enabled)
+                Text(verbatim: "· scrcpy \(model.version) · Apache-2.0")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.primary.opacity(0.45))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
 
             Button {
                 openRepo()
             } label: {
                 Label("在 GitHub 上查看", systemImage: "arrow.up.right.square")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .foregroundStyle(Theme.violetDeep)
                     .background(
                         LinearGradient(colors: [Color.white.opacity(0.92), Color.white.opacity(0.62)],
                                        startPoint: .top, endPoint: .bottom)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(Theme.violetDeep.opacity(0.22), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background {
-            // 渐变只做底色，绝不压在文字上
             ZStack {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(.ultraThinMaterial)
@@ -871,14 +845,15 @@ struct ContentView: View {
         VStack(spacing: 0) {
             toolbar
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
-                report(content: content, viewport: viewport)
+                report("右栏", content: content, viewport: viewport)
             }) {
                 VStack(spacing: 9) {
                     deviceGroup
                     scanGroup
                     qualityGroup
                     runGroup
-                    logGroup.frame(minHeight: 140, maxHeight: .infinity)
+                    logGroup.frame(minHeight: 80, maxHeight: 138)
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
@@ -1100,6 +1075,25 @@ struct ContentView: View {
         }
     }
 
+    private func miniToggle(_ title: String, _ binding: Binding<Bool>) -> some View {
+        Button {
+            binding.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: binding.wrappedValue ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(binding.wrappedValue ? Theme.accent : Color.secondary.opacity(0.55))
+                Text(title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(binding.wrappedValue ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var qualityGroup: some View {
         SettingGroup(title: "画质与参数") {
             pickerRow("分辨率", icon: "rectangle.expand.vertical") {
@@ -1112,32 +1106,26 @@ struct ContentView: View {
                                selection: $model.prefs.bitrate)
             }
             RowDivider()
-            pickerRow("编码 / 帧率", icon: "film") {
-                HStack(spacing: 8) {
-                    GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
-                                           SegItem(id: "h265", label: "H.265")],
-                                   selection: $model.prefs.codec)
-                        .frame(width: 146)
-                    GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
-                                   selection: $model.prefs.fps)
-                        .frame(width: 158)
-                }
+            HStack(spacing: 8) {
+                Image(systemName: "film")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 20)
+                GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
+                                       SegItem(id: "h265", label: "H.265")],
+                               selection: $model.prefs.codec)
+                    .frame(width: 122)
+                GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
+                               selection: $model.prefs.fps)
+                    .frame(width: 128)
+                Spacer(minLength: 4)
+                miniToggle("静音", $model.prefs.noAudio)
+                miniToggle("全屏", $model.prefs.fullscreen)
+                miniToggle("保持唤醒", $model.prefs.stayAwake)
+                miniToggle("熄屏", $model.prefs.turnScreenOff)
             }
-            RowDivider()
-            HStack(spacing: 16) {
-                Toggle("静音", isOn: $model.prefs.noAudio)
-                Toggle("全屏", isOn: $model.prefs.fullscreen)
-            }
-            .toggleStyle(.checkbox).font(.system(size: 11.5))
-            .padding(.horizontal, 12).padding(.vertical, 8)
-
-            RowDivider()
-            HStack(spacing: 16) {
-                Toggle("保持唤醒", isOn: $model.prefs.stayAwake)
-                Toggle("启动即熄屏", isOn: $model.prefs.turnScreenOff)
-            }
-            .toggleStyle(.checkbox).font(.system(size: 11.5))
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 
