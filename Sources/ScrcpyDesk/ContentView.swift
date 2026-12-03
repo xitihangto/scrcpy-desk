@@ -662,12 +662,22 @@ struct ContentView: View {
     /// 放在关于卡外面：清除记录 / 重置 App
     private var sidebarActions: some View {
         HStack(spacing: 8) {
-            Button("清除 IP 记录") { model.forgetRecord() }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(model.record == nil)
-            Spacer(minLength: 0)
-            Button("重置 App") { showResetConfirm = true }
-                .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
+            Button {
+                model.forgetRecord()
+            } label: {
+                Text("清除 IP 记录")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+            .disabled(model.record == nil)
+
+            Button {
+                showResetConfirm = true
+            } label: {
+                Text("重置 App")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
         }
         .padding(.horizontal, 2)
     }
