@@ -1,0 +1,15 @@
+# 构建产物
+dist/
+build/
+*.app
+
+# 第三方二进制（用 scripts/fetch-scrcpy.sh 拉取，不进仓库）
+vendor/bin/
+
+# macOS 杂物
+.DS_Store
+*.xcuserstate
+
+# 本地状态
+*.log
+state/

@@ -1,0 +1,364 @@
+import Foundation
+import SwiftUI
+
+// MARK: - 数据模型
+
+struct Device: Identifiable, Hashable {
+    let serial: String
+    let state: String
+    let model: String
+    let isUSB: Bool
+
+    var id: String { serial }
+    var online: Bool { state == "device" }
+    var label: String { model.isEmpty ? serial : model }
+}
+
+/// 与 scw.sh 的 device.json 同构，方便两个工具共用记录
+struct DeviceRecord: Codable {
+    var ip: String
+    var port: Int
+    var serial_usb: String
+    var model: String
+    var source: String
+    var updated: String
+}
+
+struct Prefs: Codable {
+    var maxSize: String = "1920"
+    var bitrate: String = "8M"
+    var fps: String = "0"
+    var codec: String = "h264"
+    var noAudio: Bool = false
+    var fullscreen: Bool = false
+    var stayAwake: Bool = true
+    var turnScreenOff: Bool = false
+}
+
+// MARK: - 主控制器
+
+final class AppModel: ObservableObject {
+    @Published var devices: [Device] = []
+    @Published var record: DeviceRecord?
+    @Published var log: [String] = []
+    @Published var busy = false
+    @Published var running = false
+    @Published var hint = "初始化中…"
+    @Published var version = "?"
+    @Published var ready = false
+
+    @Published var prefs = Prefs() {
+        didSet { savePrefs() }
+    }
+
+    private var scrcpyProc: StreamingProcess?
+    private let adbBin = Tools.adb
+
+    init() {
+        version = Tools.scrcpyVersion()
+        ready = Tools.isReady
+        loadPrefs()
+        loadRecord()
+        append("Scrcpy Desk 启动 · scrcpy \(version)")
+        if !ready {
+            hint = "未找到 scrcpy 组件，请先运行 scripts/fetch-scrcpy.sh"
+        } else {
+            refresh()
+        }
+    }
+
+    // MARK: 状态刷新
+
+    func refresh() {
+        guard ready else { return }
+        _ = Shell.run(adbBin, ["start-server"], timeout: 10)
+        let r = Shell.run(adbBin, ["devices", "-l"], timeout: 10)
+        devices = Self.parseDevices(r.output)
+        loadRecord()
+        // 无线已经连着却没记录时，直接补记一条（首次使用体验）
+        if let w = wirelessDevice {
+            let ip = String(w.serial.split(separator: ":").first ?? "")
+            if !ip.isEmpty && record?.ip != ip {
+                let rec = DeviceRecord(ip: ip, port: 5555,
+                                       serial_usb: record?.serial_usb ?? "",
+                                       model: w.model,
+                                       source: "wifi",
+                                       updated: Self.stamp())
+                record = rec
+                saveRecord(rec)
+                append("📝 已记录当前无线 IP: \(ip)")
+            }
+        }
+        updateHint()
+    }
+
+    private static func parseDevices(_ text: String) -> [Device] {
+        var out: [Device] = []
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("List of devices") || line.hasPrefix("*") { continue }
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard parts.count >= 2 else { continue }
+            let serial = parts[0]
+            if serial.hasPrefix("emulator-") || serial == "adb" { continue }
+            let state = parts[1]
+            var model = ""
+            var usb = false
+            for field in parts.dropFirst(2) {
+                if field.hasPrefix("model:") { model = String(field.dropFirst(6)) }
+                if field.hasPrefix("usb:") { usb = true }
+            }
+            out.append(Device(serial: serial, state: state, model: model, isUSB: usb))
+        }
+        return out
+    }
+
+    var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
+    var wirelessDevice: Device? { devices.first { !$0.isUSB && $0.online } }
+    var offlineDevice: Device? { devices.first { !$0.online } }
+
+    private func updateHint() {
+        if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
+        if let w = wirelessDevice, usbDevice != nil {
+            hint = "已连无线 \(w.serial)，数据线可以拔了"
+        } else if let w = wirelessDevice {
+            hint = "无线已连接 \(w.serial)"
+        } else if usbDevice != nil {
+            hint = "检测到 USB 设备，点「探测 IP 并切无线」，之后就能拔线"
+        } else if let off = offlineDevice {
+            hint = "设备处于 \(off.state) 状态，点「连接无线」重连（会自动重启 adb server）"
+        } else if let rec = record {
+            hint = "没检测到设备。记录过的 IP 是 \(rec.ip)，点「连接无线」试试"
+        } else {
+            hint = "请插上数据线：插入后点「探测 IP 并切无线」"
+        }
+        busy = false
+    }
+
+    // MARK: IP 探测
+
+    func detectAndRecordIP() {
+        guard ready else { return }
+        guard let usb = usbDevice else {
+            hint = "没看到 USB 设备。请先插上数据线，并确认手机上「允许 USB 调试」已点确定"
+            append("⚠️ 无 USB 设备，无法探测 IP")
+            return
+        }
+        busy = true
+        append("开始探测 \(usb.serial) 的 IP …")
+
+        let ip = fetchIP(serial: usb.serial)
+        guard !ip.isEmpty else {
+            busy = false
+            hint = "读到了 USB 设备，但拿不到 IP —— 手机 Wi-Fi 连上了吗？"
+            append("❌ 探测 IP 失败（wlan0 无 IPv4）")
+            return
+        }
+        let model = fetchProp(serial: usb.serial, key: "ro.product.model")
+        let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: usb.serial, model: model,
+                               source: "usb", updated: Self.stamp())
+        record = rec
+        saveRecord(rec)
+        append("📝 已记录 IP: \(ip)（\(model)）")
+
+        enableTCPIP(usbSerial: usb.serial, ip: ip)
+    }
+
+    private func fetchIP(serial: String) -> String {
+        let r = Shell.run(adbBin, ["-s", serial, "shell", "ip -f inet addr show wlan0"], timeout: 10)
+        for line in r.output.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("inet ") else { continue }
+            let addr = t.dropFirst(5).split(separator: " ").first.map(String.init) ?? ""
+            return addr.split(separator: "/").first.map(String.init) ?? ""
+        }
+        // 兜底：ip route
+        let r2 = Shell.run(adbBin, ["-s", serial, "shell", "ip route"], timeout: 10)
+        let fields = r2.output.split(separator: " ").map(String.init)
+        if let i = fields.firstIndex(of: "src"), i + 1 < fields.count { return fields[i + 1] }
+        return ""
+    }
+
+    private func fetchProp(serial: String, key: String) -> String {
+        Shell.run(adbBin, ["-s", serial, "shell", "getprop", key], timeout: 8)
+            .output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func enableTCPIP(usbSerial: String, ip: String) {
+        busy = true
+        let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: 15)
+        append("adb tcpip 5555 → \(t.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+
+        // 等端口起来
+        var opened = false
+        for _ in 0..<25 {
+            if Shell.run("/usr/bin/nc", ["-z", "-G", "1", "-w", "1", ip, "5555"], timeout: 3).ok {
+                opened = true
+                break
+            }
+            usleep(400_000)
+        }
+        append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
+
+        let c = Shell.run(adbBin, ["connect", "\(ip):5555"], timeout: 12)
+        append("adb connect → \(c.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+
+        refresh()
+        if wirelessDevice != nil {
+            hint = "已切换到无线 \(ip):5555，现在可以拔掉数据线"
+        } else {
+            hint = "无线连接没成功，可再点一次，或检查手机与电脑是否在同一 Wi-Fi"
+        }
+        busy = false
+    }
+
+    // MARK: 无线连接 / 断开
+
+    func connectWireless() {
+        guard let rec = record else {
+            hint = "还没有记录过 IP，请插线后点「探测 IP 并切无线」"
+            return
+        }
+        busy = true
+        append("尝试连接 \(rec.ip):\(rec.port) …")
+        let addr = "\(rec.ip):\(rec.port)"
+        var r = Shell.run(adbBin, ["connect", addr], timeout: 12)
+        append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        refresh()
+
+        if wirelessDevice == nil {
+            // 常见坑：adb server 里残留 offline/坏 transport，表现为 "No route to host"
+            append("第一次没连上，重启 adb server 后再试…")
+            _ = Shell.run(adbBin, ["kill-server"], timeout: 10)
+            usleep(1_500_000)
+            _ = Shell.run(adbBin, ["start-server"], timeout: 10)
+            r = Shell.run(adbBin, ["connect", addr], timeout: 12)
+            append("adb connect（重试）→ \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            refresh()
+        }
+
+        if wirelessDevice == nil {
+            hint = "连不上 \(rec.ip)。可能手机重启过或 IP 变了，插线重新探测一下"
+        }
+        busy = false
+    }
+
+    func disconnectWireless() {
+        guard let rec = record else { return }
+        _ = Shell.run(adbBin, ["disconnect", "\(rec.ip):\(rec.port)"], timeout: 10)
+        append("已断开 \(rec.ip):\(rec.port)")
+        refresh()
+    }
+
+    func forgetRecord() {
+        try? FileManager.default.removeItem(at: Paths.deviceFile)
+        record = nil
+        append("已清除 IP 记录")
+        updateHint()
+    }
+
+    // MARK: 启动投屏
+
+    func startScrcpy() {
+        guard ready else { hint = "组件缺失，无法启动"; return }
+        guard !running else { return }
+
+        var args: [String] = []
+        if let w = wirelessDevice {
+            args += ["-s", w.serial]
+        } else if let u = usbDevice {
+            args += ["-s", u.serial]
+        } else {
+            hint = "没有可用设备。请插线，或先连无线"
+            return
+        }
+
+        if prefs.maxSize != "0" { args += ["-m", prefs.maxSize] }
+        args += ["-b", prefs.bitrate]
+        if prefs.fps != "0" { args += ["--max-fps", prefs.fps] }
+        if prefs.codec != "h264" { args += ["--video-codec", prefs.codec] }
+        if prefs.noAudio { args += ["--no-audio"] }
+        if prefs.fullscreen { args += ["-f"] }
+        if prefs.stayAwake { args += ["--stay-awake"] }
+        if prefs.turnScreenOff { args += ["-S"] }
+
+        append("$ scrcpy \(args.joined(separator: " "))")
+        let proc = StreamingProcess()
+        proc.onLine = { [weak self] line in
+            DispatchQueue.main.async { self?.append(line) }
+        }
+        proc.onExit = { [weak self] code in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.running = false
+                self.append("投屏结束（exit \(code)）")
+                self.updateHint()
+            }
+        }
+        scrcpyProc = proc
+        proc.start(Tools.scrcpy, args)
+        running = true
+        hint = "投屏启动中…"
+    }
+
+    func stopScrcpy() {
+        scrcpyProc?.stop()
+        scrcpyProc = nil
+        append("已请求停止投屏")
+    }
+
+    // MARK: 日志
+
+    func append(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        log.append(trimmed)
+        if log.count > 400 { log.removeFirst(log.count - 400) }
+        persist(line: trimmed)
+    }
+
+    private var logURL: URL { Paths.support.appendingPathComponent("last.log") }
+
+    private func persist(line: String) {
+        let url = logURL
+        guard let data = (line + "\n").data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            defer { try? h.close() }
+            h.seekToEndOfFile()
+            h.write(data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    // MARK: 持久化
+
+    private static func stamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: Date())
+    }
+
+    private func loadRecord() {
+        guard let data = try? Data(contentsOf: Paths.deviceFile) else { return }
+        if let rec = try? JSONDecoder().decode(DeviceRecord.self, from: data) { record = rec }
+    }
+
+    private func saveRecord(_ rec: DeviceRecord) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(rec) { try? data.write(to: Paths.deviceFile) }
+    }
+
+    private func loadPrefs() {
+        guard let data = try? Data(contentsOf: Paths.settingsFile),
+              let p = try? JSONDecoder().decode(Prefs.self, from: data) else { return }
+        prefs = p
+    }
+
+    private func savePrefs() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(prefs) { try? data.write(to: Paths.settingsFile) }
+    }
+}

@@ -1,0 +1,56 @@
+import Foundation
+
+/// 应用内所有外部二进制的路径与运行环境
+enum Tools {
+    /// .app/Contents/Resources/bin（打包后）；开发时回落到仓库 vendor/bin
+    static var binDir: URL {
+        if let res = Bundle.main.resourceURL {
+            let p = res.appendingPathComponent("bin", isDirectory: true)
+            if FileManager.default.fileExists(atPath: p.path) { return p }
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("vendor/bin", isDirectory: true)
+    }
+
+    static var adb: String { binDir.appendingPathComponent("adb").path }
+    static var scrcpy: String { binDir.appendingPathComponent("scrcpy").path }
+    static var server: String { binDir.appendingPathComponent("scrcpy-server").path }
+
+    /// scrcpy 认 ADB 与 SCRCPY_SERVER_PATH 两个环境变量，这样就不依赖 PATH
+    static var env: [String: String] {
+        var e = ProcessInfo.processInfo.environment
+        e["ADB"] = adb
+        e["SCRCPY_SERVER_PATH"] = server
+        e["PATH"] = binDir.path + ":" + (e["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        return e
+    }
+
+    static var isReady: Bool {
+        FileManager.default.isExecutableFile(atPath: adb)
+            && FileManager.default.isExecutableFile(atPath: scrcpy)
+    }
+
+    /// scrcpy 版本号（用于界面角标）
+    static func scrcpyVersion() -> String {
+        let r = Shell.run(scrcpy, ["--version"], timeout: 8)
+        // 首行形如 "scrcpy 3.3.3 <https://github.com/Genymobile/scrcpy>"
+        for line in r.output.split(separator: "\n") where line.hasPrefix("scrcpy ") {
+            let parts = line.split(separator: " ")
+            if parts.count >= 2 { return String(parts[1]) }
+        }
+        return "?"
+    }
+}
+
+enum Paths {
+    /// ~/Library/Application Support/ScrcpyDesk
+    static var support: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("ScrcpyDesk", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static var deviceFile: URL { support.appendingPathComponent("device.json") }
+    static var settingsFile: URL { support.appendingPathComponent("settings.json") }
+}
