@@ -141,14 +141,14 @@ struct ContentView: View {
         VStack(spacing: 0) {
             header
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     deviceCard
                     wirelessCard
                     optionsCard
                     launchButton
                     logCard
                 }
-                .padding(14)
+                .padding(12)
             }
             hintBar
         }
@@ -396,7 +396,7 @@ struct ContentView: View {
                     }
                     .padding(6)
                 }
-                .frame(height: 110)
+                .frame(height: 92)
                 .background(Color.primary.opacity(0.04))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onChange(of: model.log.count) { count in
