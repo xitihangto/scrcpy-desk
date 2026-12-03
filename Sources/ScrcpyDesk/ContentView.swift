@@ -837,6 +837,9 @@ struct ContentView: View {
                 Button("连接") { model.connectWireless() }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .disabled(model.busy || model.record == nil)
+                Button("扫描网段") { model.scanSubnet() }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(model.busy)
                 Spacer()
                 Button("清除记录") { model.forgetRecord() }
                     .buttonStyle(PillButtonStyle(kind: .danger, compact: true))

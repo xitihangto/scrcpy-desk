@@ -14,6 +14,11 @@ struct ScrcpyDeskApp: App {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
                     // 自测用：带 --auto-launch 启动时自动点一次「启动投屏」
+                    if CommandLine.arguments.contains("--scan-test") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            model.scanSubnet()
+                        }
+                    }
                     if CommandLine.arguments.contains("--auto-launch") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                             model.startScrcpy()

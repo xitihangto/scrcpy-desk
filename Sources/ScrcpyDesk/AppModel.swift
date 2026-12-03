@@ -238,9 +238,95 @@ final class AppModel: ObservableObject {
         }
 
         if wirelessDevice == nil {
-            hint = "连不上 \(rec.ip)。可能手机重启过或 IP 变了，插线重新探测一下"
+            append("旧 IP 连不上，开始扫描本机网段找新 IP…")
+            scanSubnet()
+            return
         }
         busy = false
+    }
+
+    // MARK: 网段扫描
+
+    /// 扫描本机所在 /24 网段，找开着 5555 的设备；找到就连上并更新 device.json
+    func scanSubnet() {
+        guard ready else { return }
+        guard let myIP = LocalNetwork.primaryIPv4(),
+              let base = LocalNetwork.subnetPrefix(of: myIP) else {
+            busy = false
+            hint = "拿不到本机网段，无法扫描；可插线点「探测 IP」"
+            append("❌ 无法确定本机 IPv4")
+            return
+        }
+        let port = record?.port ?? 5555
+        busy = true
+        say_scan("扫描 \(base).1-254 的 \(port) 端口（本机 \(myIP)）…")
+
+        let hosts = (1...254).map { "\(base).\($0)" }.filter { $0 != myIP }
+        let lock = NSLock()
+        var hits: [String] = []
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "scrcpy.scan", attributes: .concurrent)
+
+        for host in hosts {
+            group.enter()
+            queue.async {
+                if LocalNetwork.portOpen(host, port) {
+                    lock.lock(); hits.append(host); lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            lock.lock()
+            let found = hits.sorted()
+            lock.unlock()
+            self?.handleScan(found, port: port)
+        }
+    }
+
+    private func say_scan(_ text: String) { append(text) }
+
+    private func handleScan(_ hits: [String], port: Int) {
+        guard !hits.isEmpty else {
+            busy = false
+            hint = "网段里没有开着 \(port) 的设备。手机 Wi-Fi 断了吗？或插线点「探测 IP」"
+            append("扫描结束：0 个候选")
+            return
+        }
+        append("扫描到 \(hits.count) 个候选：\(hits.joined(separator: ", "))")
+        hint = "扫描到 \(hits.count) 个候选，正在逐个验证…"
+
+        var idx = 0
+        func tryNext() {
+            guard idx < hits.count else {
+                busy = false
+                hint = "候选都连不上。手机可能重启过导致 tcpip 失效，插线重新探测一次"
+                append("❌ 候选全部连接失败")
+                return
+            }
+            let ip = hits[idx]
+            idx += 1
+            append("尝试 \(ip):\(port) …")
+            let r = Shell.run(adbBin, ["connect", "\(ip):\(port)"], timeout: 12)
+            append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            refresh()
+
+            if let dev = devices.first(where: { $0.serial == "\(ip):\(port)" && $0.online }) {
+                let rec = DeviceRecord(ip: ip, port: port,
+                                       serial_usb: record?.serial_usb ?? "",
+                                       model: dev.model.isEmpty ? (record?.model ?? "") : dev.model,
+                                       source: "scan",
+                                       updated: Self.stamp())
+                record = rec
+                saveRecord(rec)
+                append("✅ 扫描连上 \(ip):\(port)，已更新记录")
+                hint = "扫描发现新 IP \(ip)，已切到无线"
+                busy = false
+                return
+            }
+            tryNext()
+        }
+        tryNext()
     }
 
     func disconnectWireless() {
