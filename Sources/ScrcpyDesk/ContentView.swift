@@ -488,7 +488,7 @@ struct ContentView: View {
         ThinScroll(fillViewport: true, onLayout: { viewport, content in
             report("左栏", content: content, viewport: viewport)
         }) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 brand
                 statusCard
                 detectCard
@@ -721,6 +721,14 @@ struct ContentView: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
+            VStack(alignment: .leading, spacing: 2) {
+                bullet("局域网探测 + mDNS，没连也能认出是哪台")
+                bullet("品牌型号、画质参数、上次 IP 自动记住")
+            }
+            .padding(.top, 1)
+
+            Spacer(minLength: 8)
+
             HStack(spacing: 5) {
                 Text("@xitihangto")
                     .font(.system(size: 10, weight: .medium))
@@ -753,8 +761,8 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -877,7 +885,6 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
     }
 
@@ -1106,24 +1113,22 @@ struct ContentView: View {
                                selection: $model.prefs.bitrate)
             }
             RowDivider()
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 Image(systemName: "film")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 20)
-                Text("编码")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                Text("编码").font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
                                        SegItem(id: "h265", label: "H.265")],
                                selection: $model.prefs.codec)
-                    .frame(width: 116)
+                    .frame(width: 140)
                 Text("帧率")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5))
+                    .padding(.leading, 2)
                 GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
                                selection: $model.prefs.fps)
-                    .frame(width: 122)
+                    .frame(width: 140)
                 Spacer(minLength: 4)
                 miniToggle("静音", $model.prefs.noAudio)
                 miniToggle("全屏", $model.prefs.fullscreen)
