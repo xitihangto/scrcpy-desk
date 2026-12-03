@@ -56,7 +56,10 @@ struct Chip: View {
             .font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(tint.opacity(0.15))
+            .background(
+                LinearGradient(colors: [tint.opacity(0.26), tint.opacity(0.10)],
+                               startPoint: .top, endPoint: .bottom)
+            )
             .foregroundStyle(tint)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
@@ -83,7 +86,10 @@ struct PillButtonStyle: ButtonStyle {
             .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
             .padding(.horizontal, compact ? 9 : 12)
             .padding(.vertical, compact ? 5 : 7)
-            .background(bg(pressed: configuration.isPressed))
+            .background(
+                LinearGradient(colors: bgColors(pressed: configuration.isPressed),
+                               startPoint: .top, endPoint: .bottom)
+            )
             .foregroundStyle(fg)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
@@ -93,11 +99,17 @@ struct PillButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 
-    private func bg(pressed: Bool) -> Color {
+    private func bgColors(pressed: Bool) -> [Color] {
         switch kind {
-        case .primary: return Theme.accent.opacity(pressed ? 0.75 : 0.95)
-        case .normal:  return Color.white.opacity(pressed ? 0.55 : 0.34)
-        case .danger:  return Theme.bad.opacity(pressed ? 0.18 : 0.11)
+        case .primary:
+            return [Theme.accent.opacity(pressed ? 0.98 : 1.0),
+                    Theme.accent.opacity(pressed ? 0.70 : 0.78)]
+        case .normal:
+            return [Color.white.opacity(pressed ? 0.64 : 0.50),
+                    Color.white.opacity(pressed ? 0.28 : 0.20)]
+        case .danger:
+            return [Theme.bad.opacity(pressed ? 0.20 : 0.15),
+                    Theme.bad.opacity(pressed ? 0.11 : 0.07)]
         }
     }
     private var fg: Color {
@@ -131,10 +143,111 @@ struct LaunchButtonStyle: ButtonStyle {
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
             )
             .shadow(color: Theme.accent.opacity(enabled ? 0.30 : 0), radius: 12, y: 4)
             .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
+    }
+}
+
+// MARK: - 液态玻璃分段控件（iOS 26 风格选中块 + 滑动动效）
+
+struct SegItem: Identifiable {
+    let id: String
+    let label: String
+}
+
+struct GlassSegmented: View {
+    let items: [SegItem]
+    @Binding var selection: String
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let isOn = selection == item.id
+                Text(item.label)
+                    .font(.system(size: 11, weight: isOn ? .semibold : .regular))
+                    .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3.5)
+                    .contentShape(Rectangle())
+                    .background {
+                        if isOn {
+                            // 选中块：玻璃材质 + 上下渐变 + 顶部高光 + 内阴影感
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.92), Color.white.opacity(0.42)],
+                                                startPoint: .top, endPoint: .bottom
+                                            )
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.55), Color.clear],
+                                                startPoint: .top, endPoint: .center
+                                            )
+                                        )
+                                        .padding(1)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.98), Color.white.opacity(0.30)],
+                                                startPoint: .top, endPoint: .bottom
+                                            ),
+                                            lineWidth: 0.8
+                                        )
+                                )
+                                .shadow(color: .black.opacity(0.13), radius: 3.5, y: 1.2)
+                                .matchedGeometryEffect(id: "glassSel", in: ns)
+                        }
+                    }
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.33, dampingFraction: 0.72)) {
+                            selection = item.id
+                        }
+                    }
+            }
+        }
+        .padding(2)
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.035), Color.black.opacity(0.11)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                )
+        }
+        .animation(.spring(response: 0.33, dampingFraction: 0.72), value: selection)
     }
 }
 
@@ -156,7 +269,10 @@ struct SettingGroup<Content: View>: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.ultraThinMaterial)
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(Color.white.opacity(0.16))
+                            .fill(
+                                LinearGradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0.10)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.42), lineWidth: 1)
                     }
@@ -260,7 +376,10 @@ struct ContentView: View {
             hintCard
         }
         .padding(14)
-        .background(Color.white.opacity(0.10))
+        .background(
+            LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                           startPoint: .top, endPoint: .bottom)
+        )
     }
 
     private var brand: some View {
@@ -269,7 +388,10 @@ struct ContentView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 30, height: 30)
-                .background(Theme.accent.opacity(0.13))
+                .background(
+                    LinearGradient(colors: [Theme.accent.opacity(0.22), Theme.accent.opacity(0.08)],
+                                   startPoint: .top, endPoint: .bottom)
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 0) {
                 Text("Scrcpy Desk").font(.system(size: 13, weight: .bold))
@@ -371,7 +493,10 @@ struct ContentView: View {
             if model.busy { ProgressView().controlSize(.small) }
         }
         .padding(10)
-        .background(Color.white.opacity(0.22))
+        .background(
+            LinearGradient(colors: [Color.white.opacity(0.32), Color.white.opacity(0.10)],
+                           startPoint: .top, endPoint: .bottom)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -478,34 +603,24 @@ struct ContentView: View {
     private var qualityGroup: some View {
         SettingGroup(title: "画质与参数") {
             pickerRow("分辨率", icon: "rectangle.expand.vertical") {
-                Picker("", selection: $model.prefs.maxSize) {
-                    ForEach(Array(zip(sizeValues, sizeLabels)), id: \.0) { v, l in
-                        Text(l).tag(v)
-                    }
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                GlassSegmented(items: zip(sizeValues, sizeLabels).map { SegItem(id: $0.0, label: $0.1) },
+                               selection: $model.prefs.maxSize)
             }
             RowDivider()
             pickerRow("码率", icon: "speedometer") {
-                Picker("", selection: $model.prefs.bitrate) {
-                    ForEach(rates, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                GlassSegmented(items: rates.map { SegItem(id: $0, label: $0) },
+                               selection: $model.prefs.bitrate)
             }
             RowDivider()
             pickerRow("编码 / 帧率", icon: "film") {
                 HStack(spacing: 8) {
-                    Picker("", selection: $model.prefs.codec) {
-                        Text("H.264").tag("h264")
-                        Text("H.265").tag("h265")
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 132)
-                    Picker("", selection: $model.prefs.fps) {
-                        ForEach(Array(zip(fpsValues, fpsLabels)), id: \.0) { v, l in
-                            Text(l).tag(v)
-                        }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                    GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
+                                           SegItem(id: "h265", label: "H.265")],
+                                   selection: $model.prefs.codec)
+                        .frame(width: 146)
+                    GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
+                                   selection: $model.prefs.fps)
+                        .frame(width: 158)
                 }
             }
             RowDivider()

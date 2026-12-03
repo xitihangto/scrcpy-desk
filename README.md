@@ -20,9 +20,17 @@ macOS 上的 **scrcpy 无线投屏控制台**。把自己常用的 scrcpy 操作
 
 视觉上走「淡雅 + 水晶玻璃」：`ultraThinMaterial` 叠加淡色渐变与白色高光描边，背景是一层很淡的靛蓝→薄荷渐变，所以面板有可折射的东西。
 
+## 选中态（液态玻璃）
+
+`GlassSegmented` 是自绘分段控件，替代系统 `Picker(.segmented)`：
+
+- 选中块 = `ultraThinMaterial` + 白色上下渐变 + 上缘高光 + 白色渐变描边 + 投影
+- 切换时用 `matchedGeometryEffect` + `spring(response: 0.33, dampingFraction: 0.72)` 让玻璃块滑动过去
+- 所有圆角矩形（卡片、胶囊、按钮、分组、侧栏）都改用线性渐变填充，没有单色块
+
 ## 图标
 
-`Resources/icon.svg` 是手写的纯黑白线稿（黑色圆角方块 + 白色手机轮廓 + 播放三角 + 后面一层淡的「镜像屏」）。
+`Resources/icon.svg` 是手写的纯黑白线稿：**白底 + 黑色图案**（白色圆角方块 + 黑色手机轮廓 + 播放三角 + 后面一层淡的「镜像屏」，外圈一条极淡灰边让白底在浅色桌面上也有边界）。
 
 ```bash
 scripts/make-icon.sh     # SVG → 1024 PNG（headless Chrome）→ 各尺寸 iconset → AppIcon.icns
