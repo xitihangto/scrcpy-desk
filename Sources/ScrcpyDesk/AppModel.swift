@@ -416,19 +416,19 @@ final class AppModel: ObservableObject {
         }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
         if wirelessDevices.count > 1 {
-            hint = "有 \(wirelessDevices.count) 台在线，投屏目标是 \(targetSerial)"
-        } else if let w = wirelessDevice, usbDevice != nil {
-            hint = "已连无线 \(w.serial)，数据线可以拔了"
-        } else if let w = wirelessDevice {
-            hint = "无线已连接 \(w.serial)"
+            hint = "\(wirelessDevices.count) 台在线，请选一台"
+        } else if wirelessDevice != nil, usbDevice != nil {
+            hint = "无线已连通，可以拔线了"
+        } else if wirelessDevice != nil {
+            hint = "无线已连接"
         } else if usbDevice != nil {
-            hint = "检测到 USB 设备，点「探测 IP 并切无线」，之后就能拔线"
-        } else if let off = offlineDevice {
-            hint = "设备处于 \(off.state) 状态，点「连接」重连（会自动重启 adb server）"
-        } else if let rec = record {
-            hint = "没检测到设备。上次记录的是 \(rec.ip)，点「连接」或「开始探测」找一下"
+            hint = "检测到 USB 设备，正在准备切无线"
+        } else if offlineDevice != nil {
+            hint = "设备离线，点「连接」重连"
+        } else if record != nil {
+            hint = "没检测到设备，点「连接」或「开始探测」"
         } else {
-            hint = "请插上数据线：插入后点「探测 IP 并切无线」"
+            hint = "请插上数据线，插入后会自动探测"
         }
         busy = false
     }

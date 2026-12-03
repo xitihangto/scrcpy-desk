@@ -50,6 +50,7 @@ struct ScrcpyDeskApp: App {
         .commands {
             CommandGroup(replacing: .newItem) { }
         }
+        .defaultSize(width: 1040, height: 700)
     }
 }
 
