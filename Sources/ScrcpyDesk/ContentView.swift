@@ -522,10 +522,10 @@ struct ContentView: View {
                     Spacer()
                 }
                 Text(verbatim: statusAddress)
-                    .font(.system(size: model.isUndecided ? 13 : 15,
+                    .font(.system(size: model.isUndecided || model.activeSerial == nil ? 13 : 15,
                                   weight: .bold,
-                                  design: model.isUndecided ? .default : .monospaced))
-                    .foregroundStyle(model.isUndecided ? Color.secondary : Color.primary)
+                                  design: model.isUndecided || model.activeSerial == nil ? .default : .monospaced))
+                    .foregroundStyle(model.isUndecided || model.activeSerial == nil ? Color.secondary : Color.primary)
                     .textSelection(.enabled)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -546,17 +546,14 @@ struct ContentView: View {
     private var statusTitle: String {
         if model.isUndecided { return "\(model.wirelessDevices.count) 台设备在线" }
         if model.wirelessDevice != nil { return "无线已连接" }
-        if model.usbDevice != nil { return "仅 USB 已连接" }
         return "未连接"
     }
 
+    /// 只有真的连着无线才显示地址；否则一律不显示旧 IP（USB 状态在下面的卡里）
     private var statusAddress: String {
         if model.isUndecided { return "请在右侧选用" }
-        if let t = model.targetDevice, model.wirelessDevices.contains(where: { $0.serial == t.serial }) {
-            return t.serial
-        }
-        if let t = model.targetDevice, t.isUSB { return "USB \(t.serial)" }
-        return model.record.map { "\($0.ip):\($0.port)" } ?? "— — —"
+        if let s = model.activeSerial { return s }
+        return "— — —"
     }
 
     private var statusDot: Color {
@@ -577,14 +574,32 @@ struct ContentView: View {
                     Spacer()
                     if model.usbDevice != nil { Chip(text: "已插入", tint: Theme.mint) }
                 }
-                Text("手机用数据线连上 Mac 后点这里：读出手机的 Wi-Fi IP，切到无线，然后就能拔线。")
+                Text("插上数据线会自动探测并切无线；也可点下面按钮手动重试。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let usb = model.usbDevice {
+                    HStack(spacing: 4) {
+                        Text(usb.label)
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(verbatim: usb.serial)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    Text("当前没有 USB 设备")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
                 Button {
                     model.detectAndRecordIP()
                 } label: {
-                    Label(model.usbDevice == nil ? "请先插上数据线" : "探测 IP 并切无线",
+                    Label(model.usbDevice == nil ? "请先插上数据线" : "重新探测 IP 并切无线",
                           systemImage: "cable.connector")
                         .labelStyle(.titleAndIcon)
                 }

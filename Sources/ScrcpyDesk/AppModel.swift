@@ -114,6 +114,8 @@ final class AppModel: ObservableObject {
     }
 
     private var scrcpyProc: StreamingProcess?
+    private var watchTimer: Timer?
+    private var autoDetectedUSB = ""
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
     private let demo = CommandLine.arguments.contains("--demo-two")
@@ -149,6 +151,63 @@ final class AppModel: ObservableObject {
             self.main { self.version = v }
             self.performRefresh(autoScanIfMissing: true)
         }
+        startWatching()
+    }
+
+    /// 每 2 秒轻量轮询一次设备列表：既能让界面状态跟得上，也能自动发现刚插上的 USB
+    private func startWatching() {
+        watchTimer?.invalidate()
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.pollDevices()
+        }
+    }
+
+    /// adb 有时会把已关机/断网的设备继续标成 device，用一次 TCP 探测把它清掉
+    private func pruneDeadDevices(_ list: [Device]) -> [Device] {
+        let port = record?.port ?? 5555
+        let dead = list.filter { !$0.isUSB && $0.online }.compactMap { d -> String? in
+            let ip = String(d.serial.split(separator: ":").first ?? "")
+            guard !ip.isEmpty else { return nil }
+            return LocalNetwork.portOpen(ip, port, timeoutMS: 600) ? nil : d.serial
+        }
+        guard !dead.isEmpty else { return list }
+        for serial in dead {
+            _ = Shell.run(adbBin, ["disconnect", serial], timeout: Timeout.adbShort)
+            append("⚠️ \(serial) 已失联（端口不通），已从列表移除")
+        }
+        return Self.adbDevices(adbBin)
+    }
+
+    private func pollDevices() {
+        guard ready, !demo else { return }
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
+            self.main {
+                let before = self.devices.map { "\($0.serial):\($0.state)" }
+                let after = list.map { "\($0.serial):\($0.state)" }
+                self.devices = list
+                if before != after {
+                    self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(after.isEmpty ? "无" : after.joined(separator: ", "))")
+                }
+                self.syncTarget()
+                self.autoUSBIfNeeded()
+            }
+        }
+    }
+
+    /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
+    private func autoUSBIfNeeded() {
+        guard !demo, !busy, !scanRunning else { return }
+        guard let usb = usbDevice else {
+            autoDetectedUSB = ""
+            return
+        }
+        guard wirelessDevices.isEmpty else { return }      // 无线已经连着就不折腾
+        guard usb.serial != autoDetectedUSB else { return }
+        autoDetectedUSB = usb.serial
+        append("🔌 检测到 USB 设备 \(usb.serial)，自动探测 IP…")
+        detectAndRecordIP()
     }
 
     // MARK: 演示模式
@@ -212,7 +271,7 @@ final class AppModel: ObservableObject {
 
     private func performRefresh(autoScanIfMissing: Bool = false) {
         _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
-        let list = Self.adbDevices(adbBin)
+        let list = pruneDeadDevices(Self.adbDevices(adbBin))
         main {
             self.devices = list
             self.loadRecord()
@@ -604,6 +663,7 @@ final class AppModel: ObservableObject {
                 self.scanRunning = false
                 if found.isEmpty {
                     self.busy = false
+                    self.refresh()
                     self.scanPhase = "没找到带 adb 的设备"
                     self.hint = "局域网里没有开着 \(port) 的设备。确认手机亮屏且连着同一个 Wi-Fi，或插线用「USB 插线探测」"
                     self.append("探测结束：0 台")
