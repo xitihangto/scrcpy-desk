@@ -905,7 +905,7 @@ struct ContentView: View {
                 Text(model.scanPhase)
                     .font(.system(size: 11.5))
                     .lineLimit(1)
-                    .foregroundStyle(model.scanRunning || !model.scanFound.isEmpty ? Color.primary : Color.secondary)
+                    .foregroundStyle(model.scanRunning || !model.discovered.isEmpty ? Color.primary : Color.secondary)
                 Spacer(minLength: 6)
                 if model.scanRunning {
                     Text(verbatim: "\(model.scanScanned)/\(model.scanTotal)")
@@ -940,10 +940,10 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 9)
 
-            if !model.scanFound.isEmpty {
+            if !model.discovered.isEmpty {
                 RowDivider()
-                ForEach(model.scanFound, id: \.self) { ip in
-                    scanRow(ip)
+                ForEach(model.discovered) { dev in
+                    discoveredRow(dev)
                 }
             }
         }
@@ -952,28 +952,36 @@ struct ContentView: View {
     private var scanDotColor: Color {
         if model.scanRunning { return Theme.accent }
         if model.scanPhase.contains("连不上") || model.scanPhase.contains("没找到") { return Theme.warn }
-        if !model.scanFound.isEmpty { return Theme.ok }
+        if !model.discovered.isEmpty { return Theme.ok }
         return Color.secondary.opacity(0.5)
     }
 
-    private func scanRow(_ ip: String) -> some View {
-        let port = model.record?.port ?? 5555
-        let addr = "\(ip):\(port)"
-        let isLive = model.wirelessDevice?.serial == addr
-        return HStack(spacing: 8) {
-            Image(systemName: "wifi")
+    private func discoveredRow(_ dev: DiscoveredDevice) -> some View {
+        let isCurrent = model.wirelessDevice?.serial == dev.addr
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: dev.verified ? "wifi" : "wifi.exclamationmark")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isLive ? Theme.ok : Theme.accent)
+                .foregroundStyle(dev.verified ? Theme.ok : Theme.warn)
                 .frame(width: 20)
-            Text(verbatim: addr)
-                .font(.system(size: 11.5, design: .monospaced))
-            if isLive {
-                Chip(text: "当前", tint: Theme.ok, filled: false)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(model.displayTitle(for: dev))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                    if isCurrent { Chip(text: "当前", tint: Theme.ok, filled: false) }
+                    if dev.state == "unauthorized" { Chip(text: "未授权", tint: Theme.warn, filled: false) }
+                }
+                Text(verbatim: dev.subtitle)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
-            Button("连接") { model.connect(to: ip) }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(model.busy)
+            Spacer(minLength: 6)
+            Button(dev.verified ? (isCurrent ? "已选定" : "选这台") : "不可用") {
+                model.select(dev)
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+            .disabled(!dev.verified || isCurrent)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -1035,6 +1043,24 @@ struct ContentView: View {
 
     private var runGroup: some View {
         VStack(spacing: 6) {
+            if model.wirelessDevices.count > 1 {
+                HStack(spacing: 8) {
+                    Image(systemName: "target")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("投到").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Picker("", selection: $model.targetSerial) {
+                        ForEach(model.wirelessDevices) { d in
+                            Text(d.serial).tag(d.serial)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 260)
+                    Spacer()
+                }
+                .padding(.horizontal, 2)
+            }
             Button {
                 if model.running { model.stopScrcpy() } else { model.startScrcpy() }
             } label: {
@@ -1053,8 +1079,10 @@ struct ContentView: View {
 
     private var launchSubtitle: String {
         if model.running { return "投屏窗口独立显示，关闭它即结束" }
-        if let w = model.wirelessDevice { return "将通过无线 \(w.serial) 投屏" }
-        if let u = model.usbDevice { return "将通过 USB \(u.serial) 投屏" }
+        if let t = model.targetDevice {
+            let kind = model.wirelessDevices.contains(where: { $0.serial == t.serial }) ? "无线" : "USB"
+            return "将通过\(kind) \(t.serial) 投屏"
+        }
         return "需要先连接设备"
     }
 

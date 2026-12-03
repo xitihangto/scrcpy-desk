@@ -14,7 +14,7 @@ struct Device: Identifiable, Hashable {
     var label: String { model.isEmpty ? serial : model }
 }
 
-/// 与 scw.sh 的 device.json 同构，方便两个工具共用记录
+/// 与 scw.sh 的 device.json 同构
 struct DeviceRecord: Codable {
     var ip: String
     var port: Int
@@ -22,6 +22,45 @@ struct DeviceRecord: Codable {
     var model: String
     var source: String
     var updated: String
+}
+
+/// 连上之后抓到的真机型，按序列号缓存，下次即使没连也能显示
+struct KnownDevice: Codable {
+    var serial: String
+    var brand: String
+    var model: String
+    var android: String
+    var lastIP: String
+    var lastSeen: String
+}
+
+/// 扫描结果里的一行
+struct DiscoveredDevice: Identifiable, Hashable {
+    var ip: String
+    var port: Int
+    var serial: String
+    var brand: String
+    var model: String
+    var android: String
+    var state: String          // 待验证 / device / unauthorized / 连不上
+
+    var id: String { "\(ip):\(port)" }
+    var addr: String { "\(ip):\(port)" }
+    var verified: Bool { state == "device" }
+
+    var title: String {
+        let vendor = [brand, model].filter { !$0.isEmpty }.joined(separator: " ")
+        if !vendor.isEmpty { return vendor }
+        if !serial.isEmpty { return "序列号 \(serial)" }
+        return "未知设备"
+    }
+
+    var subtitle: String {
+        var parts: [String] = [addr]
+        if !serial.isEmpty && !title.contains(serial) { parts.append("SN \(serial)") }
+        if !android.isEmpty { parts.append("Android \(android)") }
+        return parts.joined(separator: " · ")
+    }
 }
 
 struct Prefs: Codable {
@@ -42,9 +81,6 @@ private enum Timeout {
 }
 
 // MARK: - 主控制器
-//
-// 线程模型：所有 adb 子进程都在 `adbQueue` 上串行执行，界面状态一律回主线程更新，
-// 保证主线程永远不做阻塞调用（否则会出彩虹圈）。
 
 final class AppModel: ObservableObject {
     // 设备与记录
@@ -57,12 +93,14 @@ final class AppModel: ObservableObject {
     @Published var version = "?"
     @Published var ready = false
 
-    // 局域网探测状态
+    // 局域网探测
     @Published var scanRunning = false
     @Published var scanScanned = 0
     @Published var scanTotal = 254
-    @Published var scanFound: [String] = []
+    @Published var discovered: [DiscoveredDevice] = []
     @Published var scanPhase = "空闲"
+    @Published var targetSerial = ""          // 投屏目标（多设备时用）
+    @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
 
     @Published var prefs = Prefs() {
         didSet { savePrefs() }
@@ -71,12 +109,22 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private let adbBin = Tools.adb
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
+    private let mdns = MDNSProbe()
+    private var known: [String: KnownDevice] = [:]
 
     init() {
         ready = Tools.isReady
         loadPrefs()
         loadRecord()
+        loadKnown()
         appendNow("Scrcpy Desk 启动")
+        mdns.onChange = { [weak self] serials in
+            DispatchQueue.main.async {
+                self?.mdnsSerials = serials
+                if !serials.isEmpty { self?.append("🔎 mDNS 发现 \(serials.count) 台 adb 设备：\(serials.joined(separator: ", "))") }
+            }
+        }
+        mdns.start()
         guard ready else {
             hint = "未找到 scrcpy 组件，请先运行 scripts/fetch-scrcpy.sh"
             return
@@ -95,7 +143,7 @@ final class AppModel: ObservableObject {
         if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
     }
 
-    // MARK: 状态刷新
+    // MARK: 刷新
 
     func refresh() {
         guard ready else { return }
@@ -108,9 +156,23 @@ final class AppModel: ObservableObject {
         main {
             self.devices = list
             self.loadRecord()
+            // 已经连着但记录里是别的地址（旧 IP）→ 直接把记录对齐到在线那台
+            if let w = list.first(where: { !$0.isUSB && $0.online }) {
+                let ip = String(w.serial.split(separator: ":").first ?? "")
+                if !ip.isEmpty, self.record?.ip != ip {
+                    let rec = DeviceRecord(ip: ip, port: 5555,
+                                           serial_usb: self.record?.serial_usb ?? "",
+                                           model: w.model.isEmpty ? (self.record?.model ?? "") : w.model,
+                                           source: "wifi", updated: Self.stamp())
+                    self.record = rec
+                    self.saveRecord(rec)
+                    self.append("📝 记录已对齐到当前在线设备：\(ip)")
+                }
+            }
+            self.syncTarget()
             self.updateHint()
         }
-        if autoScanIfMissing, list.isEmpty || !list.contains(where: { $0.online }) {
+        if autoScanIfMissing, !list.contains(where: { $0.online }) {
             main { self.startScan(reason: "启动时没找到在线设备，自动探测局域网…") }
         }
     }
@@ -129,30 +191,42 @@ final class AppModel: ObservableObject {
             guard parts.count >= 2 else { continue }
             let serial = parts[0]
             if serial.hasPrefix("emulator-") { continue }
-            let state = parts[1]
             var model = ""
             var usb = false
             for field in parts.dropFirst(2) {
                 if field.hasPrefix("model:") { model = String(field.dropFirst(6)) }
                 if field.hasPrefix("usb:") { usb = true }
             }
-            out.append(Device(serial: serial, state: state, model: model, isUSB: usb))
+            out.append(Device(serial: serial, state: parts[1], model: model, isUSB: usb))
         }
         return out
     }
 
     var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
-    var wirelessDevice: Device? { devices.first { !$0.isUSB && $0.online } }
+    var wirelessDevices: [Device] { devices.filter { !$0.isUSB && $0.online } }
+    var wirelessDevice: Device? { wirelessDevices.first }
     var offlineDevice: Device? { devices.first { !$0.online } }
 
-    /// 当前无线连接是否就是记录里那个 IP
     var recordIsLive: Bool {
         guard let rec = record, let w = wirelessDevice else { return false }
         return w.serial == "\(rec.ip):\(rec.port)"
     }
 
+    /// 投屏目标：优选手选/上次那台，其次第一台无线
+    var targetDevice: Device? {
+        if !targetSerial.isEmpty,
+           let d = devices.first(where: { $0.serial == targetSerial && $0.online }) { return d }
+        return wirelessDevice ?? usbDevice
+    }
+
+    private func syncTarget() {
+        let wireless = wirelessDevices
+        guard !wireless.isEmpty else { return }
+        if wireless.contains(where: { $0.serial == targetSerial }) { return }
+        targetSerial = wireless[0].serial
+    }
+
     private func updateHint() {
-        // 让探测状态跟实时连接一致，避免出现「都连不上」但其实已经连着的情况
         if !scanRunning {
             if let w = wirelessDevice {
                 scanPhase = "已连上 \(w.serial)"
@@ -161,7 +235,9 @@ final class AppModel: ObservableObject {
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
-        if let w = wirelessDevice, usbDevice != nil {
+        if wirelessDevices.count > 1 {
+            hint = "有 \(wirelessDevices.count) 台在线，投屏目标是 \(targetSerial)"
+        } else if let w = wirelessDevice, usbDevice != nil {
             hint = "已连无线 \(w.serial)，数据线可以拔了"
         } else if let w = wirelessDevice {
             hint = "无线已连接 \(w.serial)"
@@ -177,13 +253,12 @@ final class AppModel: ObservableObject {
         busy = false
     }
 
-    // MARK: IP 探测（USB）
+    // MARK: USB 探测
 
     func detectAndRecordIP() {
         guard ready else { return }
         guard let usb = usbDevice else {
             hint = "没看到 USB 设备。请先插上数据线，并确认手机上「允许 USB 调试」已点确定"
-            append("⚠️ 无 USB 设备，无法探测 IP")
             return
         }
         busy = true
@@ -191,7 +266,7 @@ final class AppModel: ObservableObject {
 
         adbQueue.async { [weak self] in
             guard let self else { return }
-            let ip = self.fetchIP(serial: usb.serial)
+            let ip = self.fetchWlanIP(serial: usb.serial)
             guard !ip.isEmpty else {
                 self.main {
                     self.busy = false
@@ -200,19 +275,20 @@ final class AppModel: ObservableObject {
                 self.append("❌ 探测 IP 失败（wlan0 无 IPv4）")
                 return
             }
-            let model = self.fetchProp(serial: usb.serial, key: "ro.product.model")
-            let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: usb.serial, model: model,
-                                   source: "usb", updated: Self.stamp())
+            let meta = self.fetchMeta(serial: usb.serial)
+            let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: usb.serial,
+                                   model: meta.model, source: "usb", updated: Self.stamp())
             self.main {
                 self.record = rec
                 self.saveRecord(rec)
+                self.rememberMeta(meta, serial: usb.serial, ip: ip)
             }
-            self.append("📝 已记录 IP: \(ip)（\(model)）")
+            self.append("📝 已记录 \(ip)（\(meta.brand) \(meta.model)）")
             self.enableTCPIP(usbSerial: usb.serial, ip: ip)
         }
     }
 
-    private func fetchIP(serial: String) -> String {
+    private func fetchWlanIP(serial: String) -> String {
         let r = Shell.run(adbBin, ["-s", serial, "shell", "ip -f inet addr show wlan0"], timeout: Timeout.adbDevices)
         for line in r.output.split(separator: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -226,6 +302,16 @@ final class AppModel: ObservableObject {
         return ""
     }
 
+    /// 一次 shell 拿全：品牌 / 型号 / 安卓版本 / 序列号
+    private func fetchMeta(serial: String) -> (brand: String, model: String, android: String, sn: String) {
+        let cmd = "getprop ro.product.brand; getprop ro.product.model; getprop ro.build.version.release; getprop ro.serialno"
+        let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbDevices)
+        let lines = r.output.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func at(_ i: Int) -> String { i < lines.count ? lines[i] : "" }
+        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3))
+    }
+
     private func fetchProp(serial: String, key: String) -> String {
         Shell.run(adbBin, ["-s", serial, "shell", "getprop", key], timeout: Timeout.adbDevices)
             .output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,30 +320,23 @@ final class AppModel: ObservableObject {
     private func enableTCPIP(usbSerial: String, ip: String) {
         let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: Timeout.adbConnect)
         append("adb tcpip 5555 → \(t.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-
         var opened = false
         for _ in 0..<25 {
             if LocalNetwork.portOpen(ip, 5555, timeoutMS: 800) { opened = true; break }
             Thread.sleep(forTimeInterval: 0.4)
         }
         append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
-
         let ok = tryAdbConnect("\(ip):5555")
         main {
-            if ok {
-                self.hint = "已切换到无线 \(ip):5555，现在可以拔掉数据线"
-            } else {
-                self.hint = "无线连接没成功，可再点一次，或检查手机与电脑是否在同一 Wi-Fi"
-            }
+            self.hint = ok ? "已切换到无线 \(ip):5555，现在可以拔掉数据线"
+                           : "无线连接没成功，可再点一次，或检查手机与电脑是否在同一 Wi-Fi"
             self.busy = false
+            self.refresh()
         }
-        _ = Self.adbDevices(adbBin) // 顺手刷新，主线程稍后会再刷
-        main { self.refresh() }
     }
 
     // MARK: 连接
 
-    /// 只做一次 adb connect + 校验（在 adbQueue 上调用）
     private func tryAdbConnect(_ addr: String) -> Bool {
         let r = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbConnect)
         append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
@@ -265,29 +344,31 @@ final class AppModel: ObservableObject {
         return list.contains { $0.serial == addr && $0.online }
     }
 
-    /// 连接一个地址：先 TCP 预探测（0.4s 判死），失败再重启 adb server 试一次，成功回主线程更新
+    /// connect + 必要时重启 adb server 再试一次
+    private func connectWithRetry(_ addr: String) -> Bool {
+        if tryAdbConnect(addr) { return true }
+        append("\(addr) 第一次没连上，重启 adb server 再试…")
+        _ = Shell.run(adbBin, ["kill-server"], timeout: Timeout.adbShort)
+        Thread.sleep(forTimeInterval: 1.0)
+        _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
+        return tryAdbConnect(addr)
+    }
+
     private func connectCandidate(_ ip: String, port: Int, completion: @escaping (Bool, String) -> Void) {
         adbQueue.async { [weak self] in
             guard let self else { return }
             let addr = "\(ip):\(port)"
-
             guard LocalNetwork.portOpen(ip, port) else {
                 self.append("\(addr) 端口不通，跳过")
                 self.main { completion(false, "") }
                 return
             }
-            var ok = self.tryAdbConnect(addr)
-            if !ok {
-                self.append("第一次没连上，重启 adb server 再试…")
-                _ = Shell.run(self.adbBin, ["kill-server"], timeout: Timeout.adbShort)
-                Thread.sleep(forTimeInterval: 1.0)
-                _ = Shell.run(self.adbBin, ["start-server"], timeout: Timeout.adbShort)
-                ok = self.tryAdbConnect(addr)
-            }
+            let ok = self.connectWithRetry(addr)
             var model = ""
             if ok {
-                let list = Self.adbDevices(self.adbBin)
-                model = list.first { $0.serial == addr }?.model ?? ""
+                let meta = self.fetchMeta(serial: addr)
+                model = meta.model
+                self.main { self.rememberMeta(meta, serial: meta.sn, ip: ip) }
             }
             self.main {
                 completion(ok, model)
@@ -298,7 +379,7 @@ final class AppModel: ObservableObject {
 
     func connectWireless() {
         guard let rec = record else {
-            hint = "还没有记录过 IP，请插线后点「探测 IP 并切无线」"
+            hint = "还没有记录过 IP，请插线后点「USB 插线探测」"
             return
         }
         busy = true
@@ -315,28 +396,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 连接扫描结果里的某个地址
-    func connect(to ip: String) {
-        let port = record?.port ?? 5555
-        busy = true
-        append("连接 \(ip):\(port) …")
-        connectCandidate(ip, port: port) { [weak self] ok, model in
-            guard let self else { return }
-            self.busy = false
-            guard ok else {
-                self.hint = "连不上 \(ip):\(port)"
-                return
-            }
-            let rec = DeviceRecord(ip: ip, port: port,
-                                   serial_usb: self.record?.serial_usb ?? "",
-                                   model: model.isEmpty ? (self.record?.model ?? "") : model,
-                                   source: "scan",
-                                   updated: Self.stamp())
-            self.record = rec
-            self.saveRecord(rec)
-            self.append("✅ 已连接 \(ip):\(port)，记录已更新")
-            self.hint = "已连接 \(ip):\(port)"
+    /// 选中某台探测到的设备作为当前设备
+    func select(_ d: DiscoveredDevice) {
+        guard d.verified else {
+            append("\(d.addr) 当前不可用（\(d.state)）")
+            return
         }
+        let rec = DeviceRecord(ip: d.ip, port: d.port,
+                               serial_usb: d.serial,
+                               model: d.model,
+                               source: "scan",
+                               updated: Self.stamp())
+        record = rec
+        saveRecord(rec)
+        targetSerial = d.addr
+        hint = "已选定 \(d.title)（\(d.addr)）"
+        append("✅ 已选定 \(d.title) · \(d.addr)")
+        refresh()
     }
 
     func disconnectWireless() {
@@ -364,7 +440,7 @@ final class AppModel: ObservableObject {
         guard ready, !scanRunning else { return }
         guard let myIP = LocalNetwork.primaryIPv4(),
               let base = LocalNetwork.subnetPrefix(of: myIP) else {
-            hint = "拿不到本机网段，无法探测；可插线点「探测 IP」"
+            hint = "拿不到本机网段，无法探测；可插线用「USB 插线探测」"
             append("❌ 无法确定本机 IPv4")
             return
         }
@@ -374,92 +450,191 @@ final class AppModel: ObservableObject {
         scanRunning = true
         scanScanned = 0
         scanTotal = hosts.count
-        scanFound = []
+        discovered = []
         scanPhase = "扫描 \(base).1-254 的 \(port) …"
         busy = true
         append(reason ?? "开始探测局域网 \(base).0/24 的 \(port) 端口")
 
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+
+            // 第一轮：600ms 超时，快
+            var found = self.probeAll(hosts, port: port, timeout: 600) { done in
+                self.main { self.scanScanned = done }
+            }
+
+            // 一轮扫不到就放宽到 1.5s 再扫一遍：手机息屏 / Wi-Fi 省电时首包可能很慢
+            if found.isEmpty {
+                self.main {
+                    self.scanPhase = "第一轮没发现，放宽超时重扫一遍…"
+                    self.scanScanned = 0
+                }
+                self.append("第一轮 0 命中，用 1.5s 超时重扫（息屏设备首包可能很慢）")
+                found = self.probeAll(hosts, port: port, timeout: 1500) { done in
+                    self.main { self.scanScanned = done }
+                }
+            }
+
+            self.main {
+                self.scanScanned = self.scanTotal
+                self.scanRunning = false
+                if found.isEmpty {
+                    self.busy = false
+                    self.scanPhase = "没找到带 adb 的设备"
+                    self.hint = "局域网里没有开着 \(port) 的设备。确认手机亮屏且连着同一个 Wi-Fi，或插线用「USB 插线探测」"
+                    self.append("探测结束：0 台")
+                    return
+                }
+                self.append("发现 \(found.count) 个候选，开始识别机型…")
+                self.scanPhase = "识别 \(found.count) 台设备…"
+                self.discovered = found.map {
+                    DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
+                                     android: "", state: "待验证")
+                }
+                self.identifyAll(found, port: port)
+            }
+        }
+    }
+
+    /// 并发探测一整段地址，返回 5555 有响应的 IP（阻塞调用，需在后台队列使用）
+    private func probeAll(_ hosts: [String], port: Int, timeout: Int32,
+                          onProgress: @escaping (Int) -> Void) -> [String] {
         let lock = NSLock()
         var done = 0
         var hits: [String] = []
         let group = DispatchGroup()
-        let queue = DispatchQueue(label: "scrcpy.scan", attributes: .concurrent)
+        let queue = DispatchQueue(label: "scrcpy.probe", attributes: .concurrent)
 
         for host in hosts {
             group.enter()
-            queue.async { [weak self] in
-                let ok = LocalNetwork.portOpen(host, port)
+            queue.async {
+                let ok = LocalNetwork.portOpen(host, port, timeoutMS: timeout)
                 lock.lock()
                 done += 1
                 let progress = done
                 if ok { hits.append(host) }
-                let foundNow = hits.sorted()
+                let snapshot = hits.sorted()
                 lock.unlock()
-
                 if progress % 8 == 0 || ok {
-                    DispatchQueue.main.async {
-                        self?.scanScanned = progress
-                        self?.scanFound = foundNow
-                        if ok { self?.scanPhase = "发现 \(foundNow.count) 台带 adb 的设备，继续扫…" }
+                    onProgress(progress)
+                    if ok {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.scanPhase = "发现 \(snapshot.count) 个 adb 端口，继续扫…"
+                        }
                     }
                 }
                 group.leave()
             }
         }
+        group.wait()
+        lock.lock()
+        let result = hits.sorted()
+        lock.unlock()
+        return result
+    }
 
-        group.notify(queue: .main) { [weak self] in
+    /// 逐个识别（连 adb + 读 getprop），识别一台就刷新一行
+    private func identifyAll(_ ips: [String], port: Int) {
+        adbQueue.async { [weak self] in
             guard let self else { return }
-            lock.lock()
-            let found = hits.sorted()
-            lock.unlock()
-
-            self.scanScanned = self.scanTotal
-            self.scanFound = found
-            self.scanRunning = false
-            self.busy = false
-
-            if found.isEmpty {
-                self.scanPhase = "没找到带 adb 的设备"
-                self.hint = "局域网里没有开着 \(port) 的设备。确认手机亮屏且连着同一个 Wi-Fi，或插线用「USB 插线探测」"
-                self.append("探测结束：0 台")
-                return
+            for ip in ips {
+                self.append("识别 \(ip):\(port) …")
+                let dev = self.identify(ip, port: port)
+                self.append("  → \(dev.verified ? "\(dev.title)（\(dev.state)）" : dev.state)")
+                self.main { self.upsert(dev) }
+                if dev.verified {
+                    self.main { self.finalizeScan() }
+                }
             }
-
-            self.append("探测到 \(found.count) 台：\(found.joined(separator: ", "))")
-            self.scanPhase = "找到 \(found.count) 台，正在验证…"
-            self.connectFirstAvailable(found, port: port)
+            self.main { self.finalizeScan(force: true) }
         }
     }
 
-    /// 依次验证扫描结果，第一个连上的就写成当前记录
-    private func connectFirstAvailable(_ hits: [String], port: Int) {
-        var idx = 0
-        func next() {
-            guard idx < hits.count else {
-                scanPhase = "找到 \(hits.count) 台，但都连不上"
-                hint = "候选都连不上。手机可能重启过导致 tcpip 失效，插线重新探测一次"
-                append("❌ 候选全部连接失败")
-                return
-            }
-            let ip = hits[idx]
-            idx += 1
-            append("验证 \(ip):\(port) …")
-            connectCandidate(ip, port: port) { [weak self] ok, model in
-                guard let self else { return }
-                guard ok else { next(); return }
-                let rec = DeviceRecord(ip: ip, port: port,
-                                       serial_usb: self.record?.serial_usb ?? "",
-                                       model: model.isEmpty ? (self.record?.model ?? "") : model,
-                                       source: "scan",
-                                       updated: Self.stamp())
-                self.record = rec
-                self.saveRecord(rec)
-                self.scanPhase = "已连上 \(ip):\(port)"
-                self.hint = "探测到新 IP \(ip)，已切换并更新记录"
-                self.append("✅ 探测连上 \(ip):\(port)，记录已更新")
-            }
+    private func identify(_ ip: String, port: Int) -> DiscoveredDevice {
+        var d = DiscoveredDevice(ip: ip, port: port, serial: "", brand: "", model: "",
+                                 android: "", state: "连不上")
+        let addr = "\(ip):\(port)"
+        guard LocalNetwork.portOpen(ip, port) else { d.state = "端口未开"; return d }
+        _ = connectWithRetry(addr)
+        let list = Self.adbDevices(adbBin)
+        guard let dev = list.first(where: { $0.serial == addr }) else { return d }
+        switch dev.state {
+        case "device":
+            let meta = fetchMeta(serial: addr)
+            d.state = "device"
+            d.serial = meta.sn
+            d.brand = meta.brand
+            d.model = meta.model
+            d.android = meta.android
+            main { self.rememberMeta(meta, serial: d.serial, ip: ip) }
+        case "unauthorized":
+            d.state = "unauthorized"
+            append("\(addr) 未授权：需要在手机上点「允许 USB 调试」")
+        default:
+            d.state = dev.state
         }
-        next()
+        return d
+    }
+
+    private func upsert(_ dev: DiscoveredDevice) {
+        if let i = discovered.firstIndex(where: { $0.id == dev.id }) {
+            discovered[i] = dev
+        } else {
+            discovered.append(dev)
+        }
+    }
+
+    /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
+    private func finalizeScan(force: Bool = false) {
+        let ready = discovered.filter { $0.verified }
+        if ready.isEmpty { return }
+        if ready.count == 1 && !force {
+            select(ready[0])
+            busy = false
+            scanPhase = "已连上 \(ready[0].addr)"
+            return
+        }
+        if ready.count > 1 {
+            let preferred = ready.first { !$0.serial.isEmpty && $0.serial == record?.serial_usb }
+                ?? ready.first { $0.ip == record?.ip }
+            if let p = preferred {
+                targetSerial = p.addr
+                hint = "发现 \(ready.count) 台 adb 设备，默认选上次那台（\(p.title)），可换"
+            } else {
+                hint = "发现 \(ready.count) 台 adb 设备，请点一行选定要投屏的那台"
+            }
+            scanPhase = "发现 \(ready.count) 台，待选择"
+            busy = false
+        }
+    }
+
+    // MARK: 已知设备缓存
+
+    private var knownURL: URL { Paths.support.appendingPathComponent("known.json") }
+
+    private func loadKnown() {
+        guard let data = try? Data(contentsOf: knownURL),
+              let map = try? JSONDecoder().decode([String: KnownDevice].self, from: data) else { return }
+        known = map
+    }
+
+    private func rememberMeta(_ meta: (brand: String, model: String, android: String, sn: String),
+                              serial: String, ip: String) {
+        let key = meta.sn.isEmpty ? serial : meta.sn
+        guard !key.isEmpty else { return }
+        known[key] = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
+                                 android: meta.android, lastIP: ip, lastSeen: Self.stamp())
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(known) { try? data.write(to: knownURL) }
+    }
+
+    /// 用缓存补全没连上的设备的展示信息
+    func displayTitle(for dev: DiscoveredDevice) -> String {
+        if !dev.title.hasPrefix("未知") && !dev.title.hasPrefix("序列号") { return dev.title }
+        if let k = known[dev.serial] { return "\(k.brand) \(k.model)" }
+        if let k = known.values.first(where: { $0.lastIP == dev.ip }) { return "\(k.brand) \(k.model)" }
+        return dev.title
     }
 
     // MARK: 启动投屏
@@ -469,10 +644,8 @@ final class AppModel: ObservableObject {
         guard !running else { return }
 
         var args: [String] = []
-        if let w = wirelessDevice {
-            args += ["-s", w.serial]
-        } else if let u = usbDevice {
-            args += ["-s", u.serial]
+        if let t = targetDevice {
+            args += ["-s", t.serial]
         } else {
             hint = "没有可用设备。请插线，或先连接无线"
             return
