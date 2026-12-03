@@ -53,11 +53,16 @@ open dist/ScrcpyDesk.app
 
 依赖：macOS 13+、完整 Xcode（用 `swiftc` 直接编译，不需要 Xcode 工程文件）。
 
-想常驻 Dock / 启动台，把 `dist/ScrcpyDesk.app` 拖进 `/Applications` 即可：
+安装到应用程序目录（Dock / 启动台 / Spotlight 都能直接找到）：
 
 ```bash
-cp -R dist/ScrcpyDesk.app /Applications/
+make install     # 等价于 scripts/build.sh && scripts/install.sh
 ```
+
+`install.sh` 会先优雅退出正在运行的实例，再 `ditto` 到 `/Applications/ScrcpyDesk.app`
+（`/Applications` 不可写时自动退回 `~/Applications`），最后校验签名。
+
+升级也是同一条命令：`make install`。卸载：`make uninstall`。
 
 ## 项目结构
 
