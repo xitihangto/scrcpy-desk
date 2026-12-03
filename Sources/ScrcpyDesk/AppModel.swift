@@ -63,6 +63,7 @@ struct DiscoveredDevice: Identifiable, Hashable {
         switch state {
         case "device": break
         case "unauthorized": parts.append("需要在手机上点「允许 USB 调试」")
+        case "端口未开": parts.append("端口不通，可能息屏了")
         default: parts.append(state)
         }
         return parts.joined(separator: " · ")
@@ -108,6 +109,7 @@ final class AppModel: ObservableObject {
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
+    @Published var wakeHint = false           // 设备失联/端口不通 → 很可能息屏了
     @Published var wiredFallback = false      // 无线不可用 → 改走 USB 有线投屏
     @Published var wiredReason = ""
 
@@ -178,6 +180,7 @@ final class AppModel: ObservableObject {
         for serial in dead {
             _ = Shell.run(adbBin, ["disconnect", serial], timeout: Timeout.adbShort)
             append("⚠️ \(serial) 已失联（端口不通），已从列表移除")
+            main { self.wakeHint = true }
         }
         return Self.adbDevices(adbBin)
     }
@@ -316,6 +319,7 @@ final class AppModel: ObservableObject {
                 }
             }
             self.syncTarget()
+            if !onlineWireless.isEmpty { self.wakeHint = false }
             self.updateHint()
         }
         if autoScanIfMissing, !list.contains(where: { $0.online }) {
@@ -406,6 +410,10 @@ final class AppModel: ObservableObject {
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
+        if wakeHint, wirelessDevices.isEmpty {
+            hint = "手机可能已息屏：点亮屏幕、保持解锁状态，再点「连接」或「开始探测」"
+            return
+        }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
         if wirelessDevices.count > 1 {
             hint = "有 \(wirelessDevices.count) 台在线，投屏目标是 \(targetSerial)"
@@ -648,6 +656,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 自测用：伪造「扫到端口但连不上」的状态，验证息屏提示
+    func simulateAsleep() {
+        devices = []
+        discovered = [DiscoveredDevice(ip: "192.168.1.34", port: 5555, serial: "", brand: "",
+                                       model: "", android: "", state: "端口未开")]
+        finalizeScan(force: true)
+    }
+
     /// 一键恢复成刚安装的状态：IP 记录 / 机型缓存 / 画质设置 / 日志 全部清空
     func resetAll() {
         if demo {
@@ -849,7 +865,16 @@ final class AppModel: ObservableObject {
     /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
     private func finalizeScan(force: Bool = false) {
         let ready = discovered.filter { $0.verified }
-        if ready.isEmpty { return }
+        if ready.isEmpty {
+            if !discovered.isEmpty {
+                wakeHint = true
+                hint = "找到了 adb 端口但连不上：手机大概率息屏了，点亮屏幕后再试"
+                scanPhase = "找到设备但连不上（可能息屏）"
+                append("💡 提示：端口能扫到但连不上，手机大概息屏了 —— 点亮屏幕后再试")
+                busy = false
+            }
+            return
+        }
         if ready.count == 1 && !force {
             select(ready[0])
             busy = false

@@ -22,6 +22,11 @@ struct ScrcpyDeskApp: App {
                             NSApp.terminate(nil)
                         }
                     }
+                    if CommandLine.arguments.contains("--asleep-test") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            model.simulateAsleep()
+                        }
+                    }
                     if CommandLine.arguments.contains("--scan-test") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                             model.startScan(reason: "启动自检：扫描局域网…")
