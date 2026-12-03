@@ -23,6 +23,7 @@ swiftc \
 
 echo "== 打包资源"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+[ -f "$ROOT/Resources/AppIcon.icns" ] && cp "$ROOT/Resources/AppIcon.icns" "$RES/AppIcon.icns" || true
 cp "$ROOT/vendor/bin/scrcpy" "$ROOT/vendor/bin/adb" "$ROOT/vendor/bin/scrcpy-server" "$RES/bin/"
 [ -f "$ROOT/vendor/bin/icon.png" ] && cp "$ROOT/vendor/bin/icon.png" "$RES/bin/" || true
 chmod 755 "$RES/bin/scrcpy" "$RES/bin/adb" "$RES/bin/scrcpy-server"

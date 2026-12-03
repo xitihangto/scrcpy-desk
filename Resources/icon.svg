@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Scrcpy Desk 图标：纯黑白 / 线稿风 -->
+  <rect x="0" y="0" width="1024" height="1024" rx="232" fill="#000000"/>
+
+  <!-- 后面的「镜像屏」轮廓，做出一点层次 -->
+  <rect x="286" y="196" width="392" height="632" rx="88"
+        fill="none" stroke="#ffffff" stroke-width="26" opacity="0.32"/>
+
+  <!-- 手机主体 -->
+  <rect x="352" y="232" width="320" height="560" rx="72"
+        fill="none" stroke="#ffffff" stroke-width="40"/>
+
+  <!-- 听筒 -->
+  <line x1="452" y1="300" x2="572" y2="300"
+        stroke="#ffffff" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- 播放（投屏）三角 -->
+  <path d="M470 452 L470 596 L590 524 Z" fill="#ffffff"/>
+
+  <!-- Home 指示条 -->
+  <line x1="462" y1="708" x2="562" y2="708"
+        stroke="#ffffff" stroke-width="24" stroke-linecap="round" opacity="0.85"/>
+</svg>

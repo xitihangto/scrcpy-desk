@@ -13,6 +13,21 @@ macOS 上的 **scrcpy 无线投屏控制台**。把自己常用的 scrcpy 操作
 - **运行日志**：scrcpy 的实时输出，同时落盘到 `~/Library/Application Support/ScrcpyDesk/last.log`
 - **内嵌 scrcpy**：scrcpy / adb / scrcpy-server / icon 全部打进 app 包，不依赖系统里的任何安装
 
+## 界面
+
+左栏三张玻璃卡片：**连接状态**（当前 IP:端口 / 连接 / 断开）、**探测 IP**（插线后一键切无线）、**当前画质**（分辨率/码率/编码摘要）。
+右栏是 Surge 风格的分组列表：设备、无线、画质与参数、启动投屏、运行日志。
+
+视觉上走「淡雅 + 水晶玻璃」：`ultraThinMaterial` 叠加淡色渐变与白色高光描边，背景是一层很淡的靛蓝→薄荷渐变，所以面板有可折射的东西。
+
+## 图标
+
+`Resources/icon.svg` 是手写的纯黑白线稿（黑色圆角方块 + 白色手机轮廓 + 播放三角 + 后面一层淡的「镜像屏」）。
+
+```bash
+scripts/make-icon.sh     # SVG → 1024 PNG（headless Chrome）→ 各尺寸 iconset → AppIcon.icns
+```
+
 ## 构建
 
 ```bash
@@ -46,9 +61,13 @@ ScrcpyDesk/
 │   ├── AppModel.swift        # 状态机：设备解析、IP 探测、启动投屏、持久化
 │   ├── Shell.swift           # 子进程执行（带超时）与按行流式输出
 │   └── Tools.swift           # 打包内二进制的路径与环境变量
-├── Resources/Info.plist
+├── Resources/
+│   ├── Info.plist
+│   ├── icon.svg              # 纯黑白手写 SVG 图标源
+│   └── AppIcon.icns          # make-icon.sh 生成
 ├── scripts/
 │   ├── fetch-scrcpy.sh       # 拉取 scrcpy 二进制
+│   ├── make-icon.sh          # 图标生成
 │   └── build.sh              # swiftc 编译 → 组装 .app → ad-hoc 签名
 └── vendor/bin/               # git 忽略，存放 scrcpy/adb/scrcpy-server/icon.png
 ```
@@ -80,7 +99,8 @@ e["SCRCPY_SERVER_PATH"] = <app>/Contents/Resources/bin/scrcpy-server
 
 ## 路线图
 
-- [ ] 应用图标
+- [x] 应用图标（黑白 SVG）
+- [x] Surge 风格双栏布局 + 水晶玻璃质感
 - [ ] 一键把 `device.json` 与 `scw.sh` 的记录互通（当前各写各的）
 - [ ] 多设备同时投屏的管理列表
 - [ ] 发布到 GitHub Release（`fetch-scrcpy.sh --download` 已经适配）

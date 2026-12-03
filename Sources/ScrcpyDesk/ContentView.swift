@@ -1,40 +1,49 @@
 import SwiftUI
 
-// MARK: - 通用小组件（webUI 风格）
+// MARK: - 视觉主题（淡雅 + 水晶玻璃）
 
 enum Theme {
-    static let accent = Color(red: 0.32, green: 0.40, blue: 0.96)
-    static let ok = Color(red: 0.16, green: 0.72, blue: 0.42)
-    static let warn = Color(red: 0.95, green: 0.62, blue: 0.15)
-    static let bad = Color(red: 0.90, green: 0.29, blue: 0.31)
-    static let cardBG = Color(nsColor: .controlBackgroundColor)
-    static let stroke = Color.primary.opacity(0.09)
+    static let accent = Color(red: 0.36, green: 0.42, blue: 0.95)
+    static let mint   = Color(red: 0.16, green: 0.68, blue: 0.52)
+    static let amber  = Color(red: 0.92, green: 0.60, blue: 0.20)
+    static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
+    static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
+    static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
+    static let bad    = Color(red: 0.87, green: 0.32, blue: 0.34)
+    static let hairline = Color.primary.opacity(0.07)
 }
 
-struct Card<Content: View>: View {
-    let title: String
-    var trailing: AnyView? = nil
+/// 水晶玻璃面板：材质 + 淡色渐变 + 高光描边
+struct GlassPanel<Content: View>: View {
+    var tint: Color = .clear
+    var radius: CGFloat = 16
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let trailing { trailing }
+        content
+            .padding(14)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [tint.opacity(0.20), tint.opacity(0.04)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                }
             }
-            content
-        }
-        .padding(14)
-        .background(Theme.cardBG)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Theme.stroke, lineWidth: 1)
-        )
+            .shadow(color: Color.black.opacity(0.07), radius: 12, y: 5)
     }
 }
 
@@ -46,10 +55,11 @@ struct Chip: View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.14))
+            .padding(.vertical, 2.5)
+            .background(tint.opacity(0.15))
             .foregroundStyle(tint)
             .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
     }
 }
 
@@ -58,71 +68,148 @@ struct StatusDot: View {
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 8, height: 8)
-            .overlay(Circle().strokeBorder(color.opacity(0.3), lineWidth: 3))
+            .frame(width: 7, height: 7)
+            .overlay(Circle().strokeBorder(color.opacity(0.25), lineWidth: 3))
     }
 }
 
 struct PillButtonStyle: ButtonStyle {
     enum Kind { case primary, normal, danger }
     var kind: Kind = .normal
+    var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(background(pressed: configuration.isPressed))
-            .foregroundStyle(foreground)
+            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 5 : 7)
+            .background(bg(pressed: configuration.isPressed))
+            .foregroundStyle(fg)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(border, lineWidth: 1)
             )
-            .opacity(configuration.isPressed ? 0.82 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 
-    private func background(pressed: Bool) -> Color {
+    private func bg(pressed: Bool) -> Color {
         switch kind {
         case .primary: return Theme.accent.opacity(pressed ? 0.75 : 0.95)
-        case .normal:  return Color.primary.opacity(pressed ? 0.10 : 0.05)
-        case .danger:  return Theme.bad.opacity(pressed ? 0.16 : 0.10)
+        case .normal:  return Color.white.opacity(pressed ? 0.55 : 0.34)
+        case .danger:  return Theme.bad.opacity(pressed ? 0.18 : 0.11)
         }
     }
-
-    private var foreground: Color {
+    private var fg: Color {
         switch kind {
         case .primary: return .white
         case .normal:  return .primary
         case .danger:  return Theme.bad
         }
     }
-
     private var border: Color {
         switch kind {
         case .primary: return .clear
-        case .normal:  return Theme.stroke
-        case .danger:  return Theme.bad.opacity(0.25)
+        case .normal:  return Color.primary.opacity(0.10)
+        case .danger:  return Theme.bad.opacity(0.22)
         }
     }
 }
 
-struct BigLaunchButtonStyle: ButtonStyle {
+struct LaunchButtonStyle: ButtonStyle {
     var enabled: Bool = true
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 14, weight: .bold))
+            .font(.system(size: 13.5, weight: .bold))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
             .background(
-                LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.82)],
+                LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.80)],
                                startPoint: .top, endPoint: .bottom)
             )
             .foregroundStyle(.white)
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .shadow(color: Theme.accent.opacity(enabled ? 0.28 : 0), radius: 10, y: 3)
-            .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.45))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+            )
+            .shadow(color: Theme.accent.opacity(enabled ? 0.30 : 0), radius: 12, y: 4)
+            .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
+    }
+}
+
+// MARK: - 右侧分组与行
+
+struct SettingGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(spacing: 0) { content }
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color.white.opacity(0.16))
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.42), lineWidth: 1)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
+        }
+    }
+}
+
+struct RowDivider: View {
+    var inset: CGFloat = 40
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(height: 1)
+            .padding(.leading, inset)
+    }
+}
+
+struct InfoRow<Trailing: View>: View {
+    let icon: String
+    var tint: Color = Theme.accent
+    let title: String
+    var value: String = ""
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 12.5))
+            Spacer(minLength: 6)
+            if !value.isEmpty {
+                Text(verbatim: value)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+            }
+            trailing
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
+extension InfoRow where Trailing == EmptyView {
+    init(icon: String, tint: Color = Theme.accent, title: String, value: String = "") {
+        self.init(icon: icon, tint: tint, title: title, value: value) { EmptyView() }
     }
 }
 
@@ -131,303 +218,165 @@ struct BigLaunchButtonStyle: ButtonStyle {
 struct ContentView: View {
     @ObservedObject var model: AppModel
 
-    private let sizes = ["原生", "1920", "1600", "1280", "1024"]
+    private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
     private let rates = ["100M", "16M", "12M", "8M", "4M"]
-    private let fpss = ["不限", "60", "30"]
+    private let fpsLabels = ["不限", "60", "30"]
     private let fpsValues = ["0", "60", "30"]
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollView {
-                VStack(spacing: 10) {
-                    deviceCard
-                    wirelessCard
-                    optionsCard
-                    launchButton
-                    logCard
-                }
-                .padding(12)
-            }
-            hintBar
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 252)
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(width: 1)
+            main
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(background)
     }
 
-    // MARK: 顶栏
+    // 淡淡的背景渐变，让玻璃面板有东西可折射
+    private var background: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            LinearGradient(
+                colors: [Theme.accent.opacity(0.07), Theme.mint.opacity(0.05), Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        }
+        .ignoresSafeArea()
+    }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Theme.accent.opacity(0.15))
-                    .frame(width: 30, height: 30)
-                Image(systemName: "rectangle.on.rectangle.angled")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Scrcpy Desk")
-                    .font(.system(size: 14, weight: .bold))
-                Text("手机无线投屏控制台")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+    // MARK: 左栏
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            brand
+            statusCard
+            detectCard
+            qualityCard
+            Spacer(minLength: 0)
+            hintCard
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.10))
+    }
+
+    private var brand: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "play.rectangle.on.rectangle")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 30, height: 30)
+                .background(Theme.accent.opacity(0.13))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Scrcpy Desk").font(.system(size: 13, weight: .bold))
+                Text("无线投屏").font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Spacer()
-            Chip(text: "scrcpy \(model.version)", tint: Theme.accent)
+            Chip(text: model.version, tint: Theme.accent)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
-        .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .bottom)
     }
 
-    private func addr(_ rec: DeviceRecord) -> String { "\(rec.ip):\(rec.port)" }
-
-    // MARK: 设备
-
-    private var deviceCard: some View {
-        Card(title: "设备") {
-            HStack(spacing: 8) {
-                StatusDot(color: model.devices.isEmpty ? Theme.bad : Theme.ok)
-                Text(model.devices.isEmpty ? "未检测到设备" : "已连接")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button {
-                    model.refresh()
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
+    private var statusCard: some View {
+        GlassPanel(tint: model.wirelessDevice != nil ? Theme.accent : Theme.rose) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    StatusDot(color: model.wirelessDevice != nil ? Theme.ok : (model.usbDevice != nil ? Theme.warn : Theme.bad))
+                    Text(model.wirelessDevice != nil ? "无线已连接" : (model.usbDevice != nil ? "仅 USB 已连接" : "未连接"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
                 }
-                .buttonStyle(PillButtonStyle())
-                .disabled(model.busy)
-            }
+                Text(verbatim: model.record.map { "\($0.ip):\($0.port)" } ?? "— — —")
+                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
 
-            if model.devices.isEmpty {
-                Text("把手机用数据线连到 Mac，并在手机上点「允许 USB 调试」。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(model.devices) { d in
-                    HStack(spacing: 6) {
-                        Text(d.label)
-                            .font(.system(size: 12, weight: .medium))
-                        Text(d.serial)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                        Spacer()
-                        if d.isUSB { Chip(text: "USB", tint: Theme.warn) }
-                        Chip(text: d.online ? "在线" : d.state, tint: d.online ? Theme.ok : Theme.bad)
-                    }
+                HStack(spacing: 6) {
+                    Button("连接") { model.connectWireless() }
+                        .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
+                        .disabled(model.busy || model.record == nil)
+                    Button("断开") { model.disconnectWireless() }
+                        .buttonStyle(PillButtonStyle(compact: true))
+                        .disabled(model.record == nil)
+                    Spacer()
                 }
             }
         }
     }
 
-    // MARK: 无线
-
-    private var wirelessCard: some View {
-        Card(title: "无线连接") {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let rec = model.record {
-                    Text(verbatim: addr(rec))
-                        .font(.system(size: 17, weight: .bold, design: .monospaced))
-                        .textSelection(.enabled)
-                    Chip(text: rec.source == "usb" ? "USB 探测" : "已记录", tint: Theme.accent)
-                } else {
-                    Text("尚未记录 IP")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
+    private var detectCard: some View {
+        GlassPanel(tint: Theme.mint) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.mint)
+                    Text("探测 IP").font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    if model.usbDevice != nil { Chip(text: "USB 已插", tint: Theme.mint) }
                 }
-                Spacer()
-                if model.wirelessDevice != nil {
-                    Chip(text: "在线", tint: Theme.ok)
-                }
-            }
-
-            if let rec = model.record {
-                Text("更新于 \(rec.updated)" + (rec.model.isEmpty ? "" : " · \(rec.model)"))
+                Text("插上数据线后点一下，读出手机 IP 并切成无线。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     model.detectAndRecordIP()
                 } label: {
-                    Label("探测 IP 并切无线", systemImage: "antenna.radiowaves.left.and.right")
+                    Label("探测并切无线", systemImage: "antenna.radiowaves.left.and.right")
+                        .labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(PillButtonStyle(kind: .primary))
+                .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
                 .disabled(model.busy)
-
-                Button {
-                    model.connectWireless()
-                } label: {
-                    Label("连接无线", systemImage: "wifi")
-                }
-                .buttonStyle(PillButtonStyle())
-                .disabled(model.busy || model.record == nil)
-
-                Spacer()
-
-                Button {
-                    model.disconnectWireless()
-                } label: {
-                    Text("断开")
-                }
-                .buttonStyle(PillButtonStyle())
-                .disabled(model.record == nil)
-
-                Button {
-                    model.forgetRecord()
-                } label: {
-                    Text("清除")
-                }
-                .buttonStyle(PillButtonStyle(kind: .danger))
-                .disabled(model.record == nil)
             }
         }
     }
 
-    // MARK: 参数
-
-    private var optionsCard: some View {
-        Card(title: "画质与参数") {
-            row("分辨率") {
-                Picker("", selection: $model.prefs.maxSize) {
-                    ForEach(Array(zip(sizeValues, sizes)), id: \.0) { value, label in
-                        Text(label).tag(value)
-                    }
+    private var qualityCard: some View {
+        GlassPanel(tint: Theme.amber) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                    Text("当前画质").font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            row("码率上限") {
-                Picker("", selection: $model.prefs.bitrate) {
-                    ForEach(rates, id: \.self) { Text($0).tag($0) }
+                HStack(spacing: 5) {
+                    Chip(text: sizeLabels[max(0, sizeValues.firstIndex(of: model.prefs.maxSize) ?? 0)], tint: Theme.amber)
+                    Chip(text: model.prefs.bitrate, tint: Theme.amber)
+                    Chip(text: model.prefs.codec == "h265" ? "H.265" : "H.264", tint: Theme.amber)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                Text("在右侧「画质与参数」里调整")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
-            row("编码") {
-                Picker("", selection: $model.prefs.codec) {
-                    Text("H.264").tag("h264")
-                    Text("H.265").tag("h265")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
-                Picker("", selection: $model.prefs.fps) {
-                    ForEach(Array(zip(fpsValues, fpss)), id: \.0) { value, label in
-                        Text(label).tag(value)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-            }
-            HStack(spacing: 14) {
-                Toggle("静音", isOn: $model.prefs.noAudio)
-                Toggle("全屏", isOn: $model.prefs.fullscreen)
-            }
-            .toggleStyle(.checkbox)
-            .font(.system(size: 12))
-
-            HStack(spacing: 14) {
-                Toggle("保持唤醒", isOn: $model.prefs.stayAwake)
-                Toggle("启动即熄屏", isOn: $model.prefs.turnScreenOff)
-            }
-            .toggleStyle(.checkbox)
-            .font(.system(size: 12))
         }
     }
 
-    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 58, alignment: .leading)
-            content()
-        }
-    }
-
-    // MARK: 启动按钮
-
-    private var launchButton: some View {
-        VStack(spacing: 6) {
-            Button {
-                if model.running { model.stopScrcpy() } else { model.startScrcpy() }
-            } label: {
-                Label(model.running ? "停止投屏" : "启动投屏",
-                      systemImage: model.running ? "stop.fill" : "play.fill")
-            }
-            .buttonStyle(BigLaunchButtonStyle(enabled: !model.devices.isEmpty || model.running))
-            .disabled(model.devices.isEmpty && !model.running)
-
-            Text(launchSubtitle)
+    private var hintCard: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: hintIcon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(hintColor)
+                .padding(.top, 1)
+            Text(model.hint)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if model.busy { ProgressView().controlSize(.small) }
         }
-    }
-
-    private var launchSubtitle: String {
-        if model.running { return "投屏窗口独立显示，关闭它即结束" }
-        if let w = model.wirelessDevice { return "将通过无线 \(w.serial) 投屏" }
-        if let u = model.usbDevice { return "将通过 USB \(u.serial) 投屏" }
-        return "需要先连接设备"
-    }
-
-    // MARK: 日志
-
-    private var logCard: some View {
-        Card(title: "运行日志") {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
-                            Text(line)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(idx)
-                        }
-                    }
-                    .padding(6)
-                }
-                .frame(height: 92)
-                .background(Color.primary.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .onChange(of: model.log.count) { count in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(max(0, count - 1), anchor: .bottom)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: 底部提示
-
-    private var hintBar: some View {
-        HStack(spacing: 7) {
-            Image(systemName: hintIcon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(hintColor)
-            Text(model.hint)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-            Spacer()
-            if model.busy {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial)
-        .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .top)
+        .padding(10)
+        .background(Color.white.opacity(0.22))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+        )
     }
 
     private var hintIcon: String {
@@ -442,5 +391,201 @@ struct ContentView: View {
         if model.wirelessDevice != nil { return Theme.ok }
         if model.usbDevice != nil { return Theme.warn }
         return .secondary
+    }
+
+    // MARK: 右栏
+
+    private var main: some View {
+        VStack(spacing: 0) {
+            toolbar
+            ScrollView {
+                VStack(spacing: 14) {
+                    deviceGroup
+                    wirelessGroup
+                    qualityGroup
+                    runGroup
+                    logGroup
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Text("控制台").font(.system(size: 13, weight: .bold))
+            if model.running { Chip(text: "投屏中", tint: Theme.accent) }
+            Spacer()
+            Button {
+                model.refresh()
+            } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+            .disabled(model.busy)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
+    }
+
+    private var deviceGroup: some View {
+        SettingGroup(title: "设备") {
+            if model.devices.isEmpty {
+                InfoRow(icon: "iphone.slash", tint: Theme.bad, title: "未检测到设备", value: "")
+            } else {
+                ForEach(Array(model.devices.enumerated()), id: \.element.id) { idx, d in
+                    if idx > 0 { RowDivider() }
+                    InfoRow(icon: d.isUSB ? "cable.connector" : "wifi",
+                            tint: d.isUSB ? Theme.amber : Theme.accent,
+                            title: d.label, value: d.serial) {
+                        Chip(text: d.online ? "在线" : d.state, tint: d.online ? Theme.ok : Theme.bad)
+                    }
+                }
+            }
+        }
+    }
+
+    private var wirelessGroup: some View {
+        SettingGroup(title: "无线") {
+            InfoRow(icon: "network", tint: Theme.accent, title: "记录 IP",
+                    value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录")
+            RowDivider()
+            InfoRow(icon: "arrow.down.left.arrow.up.right", tint: Theme.mint, title: "来源",
+                    value: model.record.map { $0.source == "usb" ? "USB 探测" : "连接回填" } ?? "—")
+            RowDivider()
+            InfoRow(icon: "clock", tint: .secondary, title: "更新时间",
+                    value: model.record?.updated ?? "—")
+            RowDivider()
+            HStack(spacing: 8) {
+                Button("重新探测") { model.detectAndRecordIP() }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(model.busy)
+                Button("连接") { model.connectWireless() }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(model.busy || model.record == nil)
+                Spacer()
+                Button("清除记录") { model.forgetRecord() }
+                    .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
+                    .disabled(model.record == nil)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+    }
+
+    private var qualityGroup: some View {
+        SettingGroup(title: "画质与参数") {
+            pickerRow("分辨率", icon: "rectangle.expand.vertical") {
+                Picker("", selection: $model.prefs.maxSize) {
+                    ForEach(Array(zip(sizeValues, sizeLabels)), id: \.0) { v, l in
+                        Text(l).tag(v)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+            }
+            RowDivider()
+            pickerRow("码率", icon: "speedometer") {
+                Picker("", selection: $model.prefs.bitrate) {
+                    ForEach(rates, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+            }
+            RowDivider()
+            pickerRow("编码 / 帧率", icon: "film") {
+                HStack(spacing: 8) {
+                    Picker("", selection: $model.prefs.codec) {
+                        Text("H.264").tag("h264")
+                        Text("H.265").tag("h265")
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 132)
+                    Picker("", selection: $model.prefs.fps) {
+                        ForEach(Array(zip(fpsValues, fpsLabels)), id: \.0) { v, l in
+                            Text(l).tag(v)
+                        }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                }
+            }
+            RowDivider()
+            HStack(spacing: 16) {
+                Toggle("静音", isOn: $model.prefs.noAudio)
+                Toggle("全屏", isOn: $model.prefs.fullscreen)
+            }
+            .toggleStyle(.checkbox).font(.system(size: 11.5))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+
+            RowDivider()
+            HStack(spacing: 16) {
+                Toggle("保持唤醒", isOn: $model.prefs.stayAwake)
+                Toggle("启动即熄屏", isOn: $model.prefs.turnScreenOff)
+            }
+            .toggleStyle(.checkbox).font(.system(size: 11.5))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+    }
+
+    private func pickerRow<C: View>(_ label: String, icon: String, @ViewBuilder content: () -> C) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 20)
+            Text(label).font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
+            content()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var runGroup: some View {
+        VStack(spacing: 6) {
+            Button {
+                if model.running { model.stopScrcpy() } else { model.startScrcpy() }
+            } label: {
+                Label(model.running ? "停止投屏" : "启动投屏",
+                      systemImage: model.running ? "stop.fill" : "play.fill")
+            }
+            .buttonStyle(LaunchButtonStyle(enabled: !model.devices.isEmpty || model.running))
+            .disabled(model.devices.isEmpty && !model.running)
+            .padding(.horizontal, 2)
+
+            Text(launchSubtitle)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var launchSubtitle: String {
+        if model.running { return "投屏窗口独立显示，关闭它即结束" }
+        if let w = model.wirelessDevice { return "将通过无线 \(w.serial) 投屏" }
+        if let u = model.usbDevice { return "将通过 USB \(u.serial) 投屏" }
+        return "需要先连接设备"
+    }
+
+    private var logGroup: some View {
+        SettingGroup(title: "运行日志") {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
+                            Text(line)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(idx)
+                        }
+                    }
+                    .padding(8)
+                }
+                .frame(height: 96)
+                .onChange(of: model.log.count) { count in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(max(0, count - 1), anchor: .bottom)
+                    }
+                }
+            }
+        }
     }
 }
