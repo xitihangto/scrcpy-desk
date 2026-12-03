@@ -108,6 +108,8 @@ final class AppModel: ObservableObject {
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
+    @Published var wiredFallback = false      // 无线不可用 → 改走 USB 有线投屏
+    @Published var wiredReason = ""
 
     @Published var prefs = Prefs() {
         didSet { savePrefs() }
@@ -380,6 +382,7 @@ final class AppModel: ObservableObject {
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
+        if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
         if wirelessDevices.count > 1 {
             hint = "有 \(wirelessDevices.count) 台在线，投屏目标是 \(targetSerial)"
         } else if let w = wirelessDevice, usbDevice != nil {
@@ -418,9 +421,19 @@ final class AppModel: ObservableObject {
             guard !ip.isEmpty else {
                 self.main {
                     self.busy = false
-                    self.hint = "读到 USB 设备，但拿不到 IP —— 手机 Wi-Fi 连上了吗？"
+                    self.fallbackToUSB(reason: "手机没连 Wi-Fi（拿不到 wlan0 地址）")
                 }
-                self.append("❌ 探测 IP 失败（wlan0 无 IPv4）")
+                return
+            }
+            // 手机连了 Wi-Fi 但和 Mac 不在同一网段（热点 / 访客网络 / 手机走流量）→ 也走有线
+            if let my = LocalNetwork.primaryIPv4(),
+               let mine = LocalNetwork.subnetPrefix(of: my),
+               let theirs = LocalNetwork.subnetPrefix(of: ip),
+               mine != theirs {
+                self.main {
+                    self.busy = false
+                    self.fallbackToUSB(reason: "手机 \(ip) 与 Mac \(my) 不在同一网段")
+                }
                 return
             }
             let meta = self.fetchMeta(serial: usb.serial)
@@ -475,9 +488,13 @@ final class AppModel: ObservableObject {
         }
         append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
         let ok = tryAdbConnect("\(ip):5555")
+        if !ok { fallbackToUSB(reason: "无线连接 \(ip):5555 失败") }
         main {
-            self.hint = ok ? "已切换到无线 \(ip):5555，现在可以拔掉数据线"
-                           : "无线连接没成功，可再点一次，或检查手机与电脑是否在同一 Wi-Fi"
+            if ok {
+                self.wiredFallback = false
+                self.wiredReason = ""
+                self.hint = "已切换到无线 \(ip):5555，现在可以拔掉数据线"
+            }
             self.busy = false
             self.refresh()
         }
@@ -493,6 +510,14 @@ final class AppModel: ObservableObject {
     }
 
     /// connect + 必要时重启 adb server 再试一次
+    /// 无线走不通时改走 USB 有线投屏（同一个启动按钮，不额外加操作）
+    private func fallbackToUSB(reason: String) {
+        wiredFallback = true
+        wiredReason = reason
+        append("🔌 有线兜底：\(reason)")
+        hint = "\(reason) → 投屏将走 USB 有线"
+    }
+
     private func connectWithRetry(_ addr: String) -> Bool {
         if tryAdbConnect(addr) { return true }
         append("\(addr) 第一次没连上，重启 adb server 再试…")

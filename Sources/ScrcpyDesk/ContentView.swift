@@ -554,6 +554,7 @@ struct ContentView: View {
     private var statusTitle: String {
         if model.isUndecided { return "\(model.wirelessDevices.count) 台设备在线" }
         if model.wirelessDevice != nil { return "无线已连接" }
+        if model.wiredFallback && model.usbDevice != nil { return "无线未连接" }
         return "未连接"
     }
 
@@ -580,7 +581,11 @@ struct ContentView: View {
                         .foregroundStyle(Theme.mint)
                     Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    if model.usbDevice != nil { Chip(text: "已插入", tint: Theme.mint) }
+                    if model.usbDevice != nil && model.wiredFallback {
+                        Chip(text: "有线兜底", tint: Theme.warn, filled: false)
+                    } else if model.usbDevice != nil {
+                        Chip(text: "已插入", tint: Theme.mint)
+                    }
                 }
                 Text("插上数据线会自动探测并切无线；也可点下面按钮手动重试。")
                     .font(.system(size: 10.5))
@@ -602,6 +607,13 @@ struct ContentView: View {
                     Text("当前没有 USB 设备")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
+                }
+
+                if model.wiredFallback && model.usbDevice != nil {
+                    Text(model.wiredReason)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button {
@@ -1178,8 +1190,13 @@ struct ContentView: View {
         if model.running { return "投屏窗口独立显示，关闭它即结束" }
         if model.isUndecided { return "多台设备，请先在「设备」里点「选用」" }
         if let t = model.targetDevice {
-            let kind = model.wirelessDevices.contains(where: { $0.serial == t.serial }) ? "无线" : "USB"
-            return "将通过\(kind) \(t.serial) 投屏"
+            if model.wirelessDevices.contains(where: { $0.serial == t.serial }) {
+                return "将通过无线 \(t.serial) 投屏"
+            }
+            if model.wiredFallback {
+                return "无线不可用，走 USB 有线兜底（\(t.serial)）"
+            }
+            return "将通过 USB \(t.serial) 投屏"
         }
         return "需要先连接设备"
     }
