@@ -52,13 +52,19 @@ struct DiscoveredDevice: Identifiable, Hashable {
         let vendor = [brand, model].filter { !$0.isEmpty }.joined(separator: " ")
         if !vendor.isEmpty { return vendor }
         if !serial.isEmpty { return "序列号 \(serial)" }
-        return "未知设备"
+        if state == "unauthorized" { return "未授权设备" }
+        return "未识别的设备"
     }
 
     var subtitle: String {
         var parts: [String] = [addr]
         if !serial.isEmpty && !title.contains(serial) { parts.append("SN \(serial)") }
         if !android.isEmpty { parts.append("Android \(android)") }
+        switch state {
+        case "device": break
+        case "unauthorized": parts.append("需要在手机上点「允许 USB 调试」")
+        default: parts.append(state)
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -468,6 +474,23 @@ final class AppModel: ObservableObject {
             return
         }
         refresh()
+    }
+
+    /// 对某一行重新识别（连不上 / 未授权时用）
+    func retryIdentify(_ d: DiscoveredDevice) {
+        if demo { append("🧪 DEMO：重试不执行（模拟设备）"); return }
+        busy = true
+        append("重新识别 \(d.addr) …")
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            let nd = self.identify(d.ip, port: d.port)
+            self.main {
+                self.upsert(nd)
+                self.busy = false
+                self.append("  → \(nd.verified ? "\(nd.title)（\(nd.state)）" : nd.state)")
+                self.finalizeScan(force: true)
+            }
+        }
     }
 
     func disconnectWireless() {

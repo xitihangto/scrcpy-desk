@@ -959,7 +959,7 @@ struct ContentView: View {
     private func discoveredRow(_ dev: DiscoveredDevice) -> some View {
         let isCurrent = model.wirelessDevice?.serial == dev.addr
         return HStack(alignment: .center, spacing: 8) {
-            Image(systemName: dev.verified ? "wifi" : "wifi.exclamationmark")
+            Image(systemName: rowIcon(dev))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(dev.verified ? Theme.ok : Theme.warn)
                 .frame(width: 20)
@@ -977,14 +977,33 @@ struct ContentView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Button(dev.verified ? (isCurrent ? "已选定" : "选这台") : "不可用") {
-                model.select(dev)
-            }
-            .buttonStyle(PillButtonStyle(compact: true))
-            .disabled(!dev.verified || isCurrent)
+            rowAction(dev, isCurrent: isCurrent)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+    }
+
+    private func rowIcon(_ dev: DiscoveredDevice) -> String {
+        if dev.verified { return "wifi" }
+        if dev.state == "unauthorized" { return "lock" }
+        return "wifi.exclamationmark"
+    }
+
+    @ViewBuilder
+    private func rowAction(_ dev: DiscoveredDevice, isCurrent: Bool) -> some View {
+        if dev.verified {
+            Button(isCurrent ? "已选定" : "选这台") { model.select(dev) }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(isCurrent)
+        } else if dev.state == "unauthorized" {
+            Button("需授权") { }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(true)
+        } else {
+            Button("重试") { model.retryIdentify(dev) }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(model.busy)
+        }
     }
 
     private var qualityGroup: some View {
