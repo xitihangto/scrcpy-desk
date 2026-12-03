@@ -161,6 +161,63 @@ struct SegItem: Identifiable {
     let label: String
 }
 
+/// 透明玻璃片：几乎没有白色填充，只靠折射高光、亮边和投影立起来
+struct GlassPill: View {
+    var radius: CGFloat = 7
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.13), Color.white.opacity(0.02)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+            )
+            .overlay(
+                // 斜向折射高光：左上亮、中间透、右下一点点反光
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.30), location: 0.00),
+                                .init(color: Color.white.opacity(0.06), location: 0.26),
+                                .init(color: Color.white.opacity(0.00), location: 0.60),
+                                .init(color: Color.white.opacity(0.12), location: 1.00)
+                            ],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                // 边缘：上亮下暗，像玻璃棱边
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.06)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 1.0
+                    )
+            )
+            // 底缘内阴影：玻璃厚度感
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.clear, location: 0.55),
+                                .init(color: Color.black.opacity(0.055), location: 1.0)
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                    .padding(1)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1.6)
+    }
+}
+
 struct GlassSegmented: View {
     let items: [SegItem]
     @Binding var selection: String
@@ -172,7 +229,7 @@ struct GlassSegmented: View {
                 let isOn = selection == item.id
                 Text(item.label)
                     .font(.system(size: 11, weight: isOn ? .semibold : .regular))
-                    .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                    .foregroundStyle(isOn ? Theme.accent : Color.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity)
@@ -180,39 +237,7 @@ struct GlassSegmented: View {
                     .contentShape(Rectangle())
                     .background {
                         if isOn {
-                            // 选中块：玻璃材质 + 上下渐变 + 顶部高光 + 内阴影感
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(.ultraThinMaterial)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [Color.white.opacity(0.92), Color.white.opacity(0.42)],
-                                                startPoint: .top, endPoint: .bottom
-                                            )
-                                        )
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [Color.white.opacity(0.55), Color.clear],
-                                                startPoint: .top, endPoint: .center
-                                            )
-                                        )
-                                        .padding(1)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(
-                                            LinearGradient(
-                                                colors: [Color.white.opacity(0.98), Color.white.opacity(0.30)],
-                                                startPoint: .top, endPoint: .bottom
-                                            ),
-                                            lineWidth: 0.8
-                                        )
-                                )
-                                .shadow(color: .black.opacity(0.13), radius: 3.5, y: 1.2)
+                            GlassPill(radius: 7)
                                 .matchedGeometryEffect(id: "glassSel", in: ns)
                         }
                     }
