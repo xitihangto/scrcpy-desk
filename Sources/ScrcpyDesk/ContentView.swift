@@ -8,6 +8,8 @@ enum Theme {
     static let mint   = Color(red: 0.16, green: 0.68, blue: 0.52)
     static let amber  = Color(red: 0.92, green: 0.60, blue: 0.20)
     static let amberDeep = Color(red: 0.60, green: 0.38, blue: 0.03)
+    static let violet = Color(red: 0.55, green: 0.47, blue: 0.94)
+    static let violetDeep = Color(red: 0.42, green: 0.33, blue: 0.82)
     static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
@@ -333,14 +335,14 @@ struct GlassSegmented: View {
         guard id != selection else { return }
         let edge = isEdge(id)
 
-        withAnimation(edge ? .spring(response: 0.34, dampingFraction: 0.96)
+        withAnimation(edge ? .spring(response: 0.33, dampingFraction: 0.86)
                            : .spring(response: 0.32, dampingFraction: 0.72)) {
             selection = id
         }
 
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
-                bounce = edge ? 1.03 : 1.08
+                bounce = edge ? 1.05 : 1.08
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) { bounce = 1.0 }
@@ -354,6 +356,7 @@ struct GlassSegmented: View {
 struct SettingGroup<Content: View>: View {
     let title: String
     var fill: Bool = false
+    var crisp: Bool = false          // true = 不要外发光，改一像素深灰硬边
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -377,7 +380,13 @@ struct SettingGroup<Content: View>: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .shadow(color: .black.opacity(0.05), radius: 8, y: 3)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Color.black.opacity(crisp ? 0.16 : 0.05),
+                                      lineWidth: crisp ? 0.8 : 0.5)
+                )
+                .shadow(color: .black.opacity(crisp ? 0.05 : 0.05),
+                        radius: crisp ? 1.5 : 8, y: crisp ? 0.5 : 3)
                 .frame(maxHeight: fill ? .infinity : nil)
         }
         .frame(maxHeight: fill ? .infinity : nil)
@@ -605,31 +614,32 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.violetDeep)
                 Text("关于")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Theme.violetDeep)
                 Spacer()
                 Text("v" + appVersion)
                     .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.violetDeep.opacity(0.75))
             }
 
             Text("把 scrcpy 包成图形界面的 macOS 小工具：插线读 IP、切无线、挑画质、一键投屏。")
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.62))
                 .fixedSize(horizontal: false, vertical: true)
 
             Rectangle()
-                .fill(Theme.hairline)
+                .fill(Theme.violetDeep.opacity(0.14))
                 .frame(height: 1)
 
             HStack(spacing: 5) {
                 Image(systemName: "person.crop.circle")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.violetDeep.opacity(0.8))
                 Text("@xitihangto")
                     .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.80))
                     .textSelection(.enabled)
                 Spacer()
             }
@@ -639,25 +649,25 @@ struct ContentView: View {
                 bullet("画质参数自动记住")
                 bullet("运行日志落盘 last.log")
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 1)
 
             HStack(spacing: 5) {
                 Image(systemName: "shippingbox")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.violetDeep.opacity(0.8))
                 Text("scrcpy-desk · scrcpy \(model.version)")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.58))
                     .lineLimit(1)
                 Spacer()
             }
 
             Text("仅供个人自用。scrcpy 由 Romain Vimont 开发，Apache-2.0 许可。")
                 .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Color.primary.opacity(0.45))
                 .fixedSize(horizontal: false, vertical: true)
 
-            Spacer(minLength: 8)      // 按钮贴到卡片底部，避免整块空着
+            Spacer(minLength: 8)
 
             Button {
                 openRepo()
@@ -666,38 +676,54 @@ struct ContentView: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
+                    .foregroundStyle(Theme.violetDeep)
+                    .background(
+                        LinearGradient(colors: [Color.white.opacity(0.92), Color.white.opacity(0.62)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.violetDeep.opacity(0.22), lineWidth: 0.8)
+                    )
             }
-            .buttonStyle(PillButtonStyle(compact: true))
+            .buttonStyle(.plain)
         }
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
+            // 渐变只做底色，绝不压在文字上
             ZStack {
-                RoundedRectangle(cornerRadius: 15, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(.ultraThinMaterial)
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(
-                        LinearGradient(colors: [Theme.accent.opacity(0.16), Theme.accent.opacity(0.04)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        LinearGradient(
+                            colors: [Theme.violet.opacity(0.13), Theme.violet.opacity(0.04)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
                     )
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
-                                       startPoint: .top, endPoint: .bottom),
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.62), Theme.violet.opacity(0.12)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
                         lineWidth: 1
                     )
             }
         }
-        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
     }
 
     private func bullet(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(Theme.accent.opacity(0.75))
+                .foregroundStyle(Theme.violetDeep.opacity(0.65))
             Text(text)
                 .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.58))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -765,7 +791,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
-            .padding(.bottom, 24)          // 让日志卡底边与左栏提示文字底边齐平
+            .padding(.bottom, 27)          // 让日志卡底边与左栏提示文字底部齐平
             .frame(maxHeight: .infinity)
         }
     }
@@ -956,7 +982,7 @@ struct ContentView: View {
     }
 
     private var logGroup: some View {
-        SettingGroup(title: "运行日志", fill: true) {
+        SettingGroup(title: "运行日志", fill: true, crisp: true) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
