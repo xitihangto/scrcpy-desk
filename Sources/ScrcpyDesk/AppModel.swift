@@ -106,6 +106,7 @@ final class AppModel: ObservableObject {
     @Published var discovered: [DiscoveredDevice] = []
     @Published var scanPhase = "空闲"
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
+    @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
 
     @Published var prefs = Prefs() {
@@ -184,9 +185,10 @@ final class AppModel: ObservableObject {
             DiscoveredDevice(ip: "192.168.1.62", port: 5555, serial: "", brand: "", model: "",
                              android: "", state: "unauthorized")
         ]
-        targetSerial = "192.168.1.34:5555"
-        scanPhase = "发现 2 台，待选择"
-        hint = "发现 2 台 adb 设备，默认选上次那台（HUAWEI ABR-AL00），可换"
+        targetSerial = ""
+        userSelectedSerial = ""
+        scanPhase = "发现 2 台，请在列表里选用"
+        hint = "发现 2 台 adb 设备，不会自动连，请点「选这台」"
         busy = false
     }
 
@@ -210,7 +212,8 @@ final class AppModel: ObservableObject {
             self.devices = list
             self.loadRecord()
             // 已经连着但记录里是别的地址（旧 IP）→ 直接把记录对齐到在线那台
-            if let w = list.first(where: { !$0.isUSB && $0.online }) {
+            let onlineWireless = list.filter { !$0.isUSB && $0.online }
+            if onlineWireless.count == 1, let w = onlineWireless.first {
                 let ip = String(w.serial.split(separator: ":").first ?? "")
                 if !ip.isEmpty, self.record?.ip != ip {
                     let rec = DeviceRecord(ip: ip, port: 5555,
@@ -260,6 +263,35 @@ final class AppModel: ObservableObject {
     var wirelessDevice: Device? { wirelessDevices.first }
     var offlineDevice: Device? { devices.first { !$0.online } }
 
+    /// 当前生效的设备：用户手选的优先；只有一台时就是它；多台且没选则 nil
+    var activeSerial: String? {
+        if !userSelectedSerial.isEmpty,
+           wirelessDevices.contains(where: { $0.serial == userSelectedSerial }) {
+            return userSelectedSerial
+        }
+        if wirelessDevices.count == 1 { return wirelessDevices[0].serial }
+        return nil
+    }
+
+    /// 多台在线但用户还没选
+    var isUndecided: Bool { wirelessDevices.count > 1 && activeSerial == nil }
+
+    /// 用户手动选用某台 adb 设备
+    func choose(_ serial: String) {
+        userSelectedSerial = serial
+        targetSerial = serial
+        let ip = String(serial.split(separator: ":").first ?? "")
+        let model = devices.first { $0.serial == serial }?.model ?? record?.model ?? ""
+        let sn = known.first { $0.value.lastIP == ip }?.key ?? record?.serial_usb ?? ""
+        let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: sn, model: model,
+                               source: "manual", updated: Self.stamp())
+        record = rec
+        saveRecord(rec)
+        hint = "已选用 \(serial)"
+        append("👆 手动选用 \(serial)")
+        if !demo { refresh() }
+    }
+
     var recordIsLive: Bool {
         guard let rec = record, let w = wirelessDevice else { return false }
         return w.serial == "\(rec.ip):\(rec.port)"
@@ -267,16 +299,12 @@ final class AppModel: ObservableObject {
 
     /// 投屏目标：优选手选/上次那台，其次第一台无线
     var targetDevice: Device? {
-        if !targetSerial.isEmpty,
-           let d = devices.first(where: { $0.serial == targetSerial && $0.online }) { return d }
-        return wirelessDevice ?? usbDevice
+        if let s = activeSerial, let d = devices.first(where: { $0.serial == s && $0.online }) { return d }
+        return usbDevice
     }
 
     private func syncTarget() {
-        let wireless = wirelessDevices
-        guard !wireless.isEmpty else { return }
-        if wireless.contains(where: { $0.serial == targetSerial }) { return }
-        targetSerial = wireless[0].serial
+        if let s = activeSerial { targetSerial = s }
     }
 
     private func updateHint() {
@@ -467,6 +495,7 @@ final class AppModel: ObservableObject {
         record = rec
         saveRecord(rec)
         targetSerial = d.addr
+        userSelectedSerial = d.addr
         hint = "已选定 \(d.title)（\(d.addr)）"
         append("✅ 已选定 \(d.title) · \(d.addr)")
         if demo {
@@ -685,15 +714,10 @@ final class AppModel: ObservableObject {
             return
         }
         if ready.count > 1 {
-            let preferred = ready.first { !$0.serial.isEmpty && $0.serial == record?.serial_usb }
-                ?? ready.first { $0.ip == record?.ip }
-            if let p = preferred {
-                targetSerial = p.addr
-                hint = "发现 \(ready.count) 台 adb 设备，默认选上次那台（\(p.title)），可换"
-            } else {
-                hint = "发现 \(ready.count) 台 adb 设备，请点一行选定要投屏的那台"
-            }
-            scanPhase = "发现 \(ready.count) 台，待选择"
+            userSelectedSerial = ""
+            targetSerial = ""
+            scanPhase = "发现 \(ready.count) 台，请在列表里选用"
+            hint = "发现 \(ready.count) 台 adb 设备，不会自动连，请点「选这台」"
             busy = false
         }
     }

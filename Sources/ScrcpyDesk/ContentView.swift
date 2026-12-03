@@ -509,14 +509,16 @@ struct ContentView: View {
         GlassPanel(tint: model.wirelessDevice != nil ? Theme.accent : Theme.rose) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 6) {
-                    StatusDot(color: model.wirelessDevice != nil ? Theme.ok : (model.usbDevice != nil ? Theme.warn : Theme.bad))
-                    Text(model.wirelessDevice != nil ? "无线已连接" : (model.usbDevice != nil ? "仅 USB 已连接" : "未连接"))
+                    StatusDot(color: statusDot)
+                    Text(statusTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
                 }
-                Text(verbatim: model.record.map { "\($0.ip):\($0.port)" } ?? "— — —")
-                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                    .foregroundStyle(model.recordIsLive ? Color.primary : Color.secondary)
+                Text(verbatim: statusAddress)
+                    .font(.system(size: model.isUndecided ? 13 : 15,
+                                  weight: .bold,
+                                  design: model.isUndecided ? .default : .monospaced))
+                    .foregroundStyle(model.isUndecided ? Color.secondary : Color.primary)
                     .textSelection(.enabled)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -524,14 +526,37 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Button("连接") { model.connectWireless() }
                         .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                        .disabled(model.busy || model.record == nil)
+                        .disabled(model.busy || model.record == nil || model.isUndecided)
                     Button("断开") { model.disconnectWireless() }
                         .buttonStyle(PillButtonStyle(compact: true))
-                        .disabled(model.record == nil)
+                        .disabled(model.record == nil || model.isUndecided)
                     Spacer()
                 }
             }
         }
+    }
+
+    private var statusTitle: String {
+        if model.isUndecided { return "\(model.wirelessDevices.count) 台设备在线" }
+        if model.wirelessDevice != nil { return "无线已连接" }
+        if model.usbDevice != nil { return "仅 USB 已连接" }
+        return "未连接"
+    }
+
+    private var statusAddress: String {
+        if model.isUndecided { return "请在右侧选用" }
+        if let t = model.targetDevice, model.wirelessDevices.contains(where: { $0.serial == t.serial }) {
+            return t.serial
+        }
+        if let t = model.targetDevice, t.isUSB { return "USB \(t.serial)" }
+        return model.record.map { "\($0.ip):\($0.port)" } ?? "— — —"
+    }
+
+    private var statusDot: Color {
+        if model.isUndecided { return Theme.warn }
+        if model.wirelessDevice != nil { return Theme.ok }
+        if model.usbDevice != nil { return Theme.warn }
+        return Theme.bad
     }
 
     private var detectCard: some View {
@@ -821,8 +846,16 @@ struct ContentView: View {
                     InfoRow(icon: d.isUSB ? "cable.connector" : "wifi",
                             tint: d.isUSB ? Theme.amber : Theme.accent,
                             title: d.label, value: d.serial) {
-                        Chip(text: d.online ? "在线" : d.state,
-                             tint: d.online ? Theme.ok : Theme.bad, filled: false)
+                        HStack(spacing: 6) {
+                            Chip(text: d.online ? "在线" : d.state,
+                                 tint: d.online ? Theme.ok : Theme.bad, filled: false)
+                            if model.wirelessDevices.count > 1 && !d.isUSB && d.online {
+                                let picked = model.activeSerial == d.serial
+                                Button(picked ? "已选" : "选用") { model.choose(d.serial) }
+                                    .buttonStyle(PillButtonStyle(compact: true))
+                                    .disabled(picked)
+                            }
+                        }
                     }
                 }
             }
@@ -1086,8 +1119,8 @@ struct ContentView: View {
                 Label(model.running ? "停止投屏" : "启动投屏",
                       systemImage: model.running ? "stop.fill" : "play.fill")
             }
-            .buttonStyle(LaunchButtonStyle(enabled: !model.devices.isEmpty || model.running))
-            .disabled(model.devices.isEmpty && !model.running)
+            .buttonStyle(LaunchButtonStyle(enabled: (!model.devices.isEmpty && !model.isUndecided) || model.running))
+            .disabled((model.devices.isEmpty || model.isUndecided) && !model.running)
             .padding(.horizontal, 2)
 
             Text(launchSubtitle)
@@ -1098,6 +1131,7 @@ struct ContentView: View {
 
     private var launchSubtitle: String {
         if model.running { return "投屏窗口独立显示，关闭它即结束" }
+        if model.isUndecided { return "多台设备，请先在「设备」里点「选用」" }
         if let t = model.targetDevice {
             let kind = model.wirelessDevices.contains(where: { $0.serial == t.serial }) ? "无线" : "USB"
             return "将通过\(kind) \(t.serial) 投屏"
