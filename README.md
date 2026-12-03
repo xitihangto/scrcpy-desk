@@ -66,8 +66,6 @@ make install                         # 装到 /Applications
 
 ## 用来做什么
 
-![界面](docs/screenshot.png)
-
 ### 单台设备（主要用法）
 
 1. 手机用数据线和 Mac 连上 → app **自动**读出手机的 Wi-Fi IP，写入记录并 `adb tcpip 5555` 切到无线
