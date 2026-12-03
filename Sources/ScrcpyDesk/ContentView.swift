@@ -436,6 +436,7 @@ extension InfoRow where Trailing == EmptyView {
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @State private var showResetConfirm = false
 
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
@@ -453,6 +454,12 @@ struct ContentView: View {
             main
         }
         .background(background)
+        .alert("重置 Scrcpy Desk？", isPresented: $showResetConfirm) {
+            Button("取消", role: .cancel) { }
+            Button("重置", role: .destructive) { model.resetAll() }
+        } message: {
+            Text("会清空记住的手机 IP、机型缓存和画质设置，恢复到刚安装的状态。此操作不可撤销。")
+        }
     }
 
     // 淡淡的背景渐变，让玻璃面板有东西可折射
@@ -730,6 +737,15 @@ struct ContentView: View {
                     )
             }
             .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                Button("清除 IP 记录") { model.forgetRecord() }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(model.record == nil)
+                Spacer(minLength: 0)
+                Button("重置 App") { showResetConfirm = true }
+                    .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
+            }
         }
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -833,8 +849,7 @@ struct ContentView: View {
                     scanGroup
                     qualityGroup
                     runGroup
-                    Spacer(minLength: 0)
-                    logGroup.frame(height: 120)
+                    logGroup.frame(minHeight: 140, maxHeight: .infinity)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
@@ -891,24 +906,12 @@ struct ContentView: View {
     private var wirelessGroup: some View {
         SettingGroup(title: "无线") {
             wirelessSummary
-            RowDivider()
-            HStack(spacing: 8) {
-                Text("连接/断开在左上角；探测设备见下方「局域网探测」")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("清除记录") { model.forgetRecord() }
-                    .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
-                    .disabled(model.record == nil)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
         }
     }
 
     /// 记录 IP / 来源 / 更新时间：横排三列
     private var wirelessSummary: some View {
-        HStack(alignment: .top, spacing: 0) {
+        HStack(alignment: .center, spacing: 0) {
             summaryCell(icon: "network", tint: model.recordIsLive ? Theme.ok : Theme.accent,
                         title: model.recordIsLive ? "当前 IP" : "上次记录",
                         value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录",
@@ -950,9 +953,8 @@ struct ContentView: View {
     private var vHairline: some View {
         Rectangle()
             .fill(Theme.hairline)
-            .frame(width: 1)
-            .padding(.vertical, 1)
-            .padding(.horizontal, 8)
+            .frame(width: 1, height: 28)     // 固定高度：Rectangle 默认高度贪婪，会把整组撑高
+            .padding(.horizontal, 9)
     }
 
     private var scanGroup: some View {

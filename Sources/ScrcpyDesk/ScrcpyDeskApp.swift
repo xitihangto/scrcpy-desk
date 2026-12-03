@@ -14,6 +14,14 @@ struct ScrcpyDeskApp: App {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
                     // 自测用：带 --auto-launch 启动时自动点一次「启动投屏」
+                    if CommandLine.arguments.contains("--reset-test") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            model.resetAll()
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                            NSApp.terminate(nil)
+                        }
+                    }
                     if CommandLine.arguments.contains("--scan-test") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                             model.startScan(reason: "启动自检：扫描局域网…")

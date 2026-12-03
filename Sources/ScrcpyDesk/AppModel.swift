@@ -599,6 +599,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 一键恢复成刚安装的状态：IP 记录 / 机型缓存 / 画质设置 / 日志 全部清空
+    func resetAll() {
+        if demo {
+            record = nil
+            known = [:]
+            discovered = []
+            append("🧪 DEMO：重置不执行")
+            return
+        }
+        try? FileManager.default.removeItem(at: Paths.deviceFile)
+        try? FileManager.default.removeItem(at: Paths.settingsFile)
+        try? FileManager.default.removeItem(at: knownURL)
+        try? FileManager.default.removeItem(at: logURL)
+
+        record = nil
+        known = [:]
+        prefs = Prefs()
+        discovered = []
+        scanPhase = "空闲"
+        targetSerial = ""
+        userSelectedSerial = ""
+        autoDetectedUSB = ""
+        mdnsSerials = []
+        devices = []
+        log.removeAll()
+        append("🧹 已重置：IP 记录、机型缓存、画质设置、日志全部清空")
+        refresh()
+    }
+
     func forgetRecord() {
         if demo { record = nil; append("🧪 DEMO：已清除演示记录"); return }
         try? FileManager.default.removeItem(at: Paths.deviceFile)
