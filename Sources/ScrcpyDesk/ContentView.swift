@@ -467,6 +467,13 @@ struct ContentView: View {
         .ignoresSafeArea()
     }
 
+    private func report(content: CGFloat, viewport: CGFloat) {
+        guard model.isDemo || ProcessInfo.processInfo.arguments.contains("--measure") else { return }
+        let scrollable = content > viewport + 1
+        model.append(String(format: "📐 视口 %.0fpt / 内容 %.0fpt → %@",
+                            viewport, content, scrollable ? "需要滚动（滚动条会出现）" : "一屏放得下"))
+    }
+
     // MARK: 左栏
 
     private var sidebar: some View {
@@ -802,18 +809,38 @@ struct ContentView: View {
     private var main: some View {
         VStack(spacing: 0) {
             toolbar
-            VStack(spacing: 12) {
-                deviceGroup
-                wirelessGroup
-                scanGroup
-                qualityGroup
-                runGroup
-                logGroup                 // 撑满剩余高度，底边与左栏提示对齐
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 10) {
+                        deviceGroup
+                        wirelessGroup
+                        scanGroup
+                        qualityGroup
+                        runGroup
+                        Spacer(minLength: 0)
+                        logGroup.frame(height: 140)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 22)
+                    // 内容不足一屏时把高度撑到视口，日志卡才能贴到底；
+                    // 内容超过一屏时自然出现滚动，不会像之前那样直接被截断
+                    .frame(minHeight: geo.size.height, alignment: .top)
+                    .background(
+                        GeometryReader { inner in
+                            Color.clear
+                                .onAppear { report(content: inner.size.height, viewport: geo.size.height) }
+                                .onChange(of: inner.size.height) { h in
+                                    report(content: h, viewport: geo.size.height)
+                                }
+                                .onChange(of: geo.size.height) { vh in
+                                    report(content: inner.size.height, viewport: vh)
+                                }
+                        }
+                    )
+                }
+                .scrollIndicators(.automatic)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 22)          // 按视觉再往下压 5pt（像素对齐后视觉偏高）
-            .frame(maxHeight: .infinity)
         }
     }
 
@@ -897,7 +924,7 @@ struct ContentView: View {
                         mono: true)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
     }
 
     private func summaryCell(icon: String, tint: Color, title: String, value: String, mono: Bool) -> some View {
@@ -960,6 +987,7 @@ struct ContentView: View {
                     .padding(.bottom, 9)
             }
 
+            if model.scanRunning {
             HStack(spacing: 5) {
                 Image(systemName: "lightbulb")
                     .font(.system(size: 9, weight: .semibold))
@@ -972,6 +1000,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 9)
+            }
 
             if !model.discovered.isEmpty {
                 RowDivider()

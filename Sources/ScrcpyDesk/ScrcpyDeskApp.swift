@@ -9,7 +9,7 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 880, idealWidth: 940, minHeight: 780, idealHeight: 872)
+                .frame(minWidth: 880, idealWidth: 940, minHeight: 620, idealHeight: 900)
                 .onAppear {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)

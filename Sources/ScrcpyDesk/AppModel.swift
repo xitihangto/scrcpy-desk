@@ -117,6 +117,7 @@ final class AppModel: ObservableObject {
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
     private let demo = CommandLine.arguments.contains("--demo-two")
+    var isDemo: Bool { demo }
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
     private let mdns = MDNSProbe()
     private var known: [String: KnownDevice] = [:]
