@@ -44,7 +44,7 @@
 
 ## 图标
 
-`Resources/icon.svg` 手写纯黑白线稿：白底 + 黑色手机轮廓 + 播放三角 + 后面一层淡「镜像屏」，外圈一条极淡灰边让白底在浅色桌面上也有边界。
+`Resources/icon.svg` 手写**纯黑白**线稿：白色圆角方块 + 黑色手机轮廓 + 听筒 + 播放三角 + Home 条。没有灰边、没有半透明层、没有阴影。
 
 ```bash
 scripts/make-icon.sh     # SVG → 1024 PNG（headless Chrome）→ 各尺寸 iconset → AppIcon.icns
