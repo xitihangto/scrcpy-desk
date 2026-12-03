@@ -9,14 +9,14 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 880, idealWidth: 940, minHeight: 660, idealHeight: 706)
+                .frame(minWidth: 880, idealWidth: 940, minHeight: 780, idealHeight: 872)
                 .onAppear {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
                     // 自测用：带 --auto-launch 启动时自动点一次「启动投屏」
                     if CommandLine.arguments.contains("--scan-test") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                            model.scanSubnet()
+                            model.startScan(reason: "启动自检：扫描局域网…")
                         }
                     }
                     if CommandLine.arguments.contains("--auto-launch") {

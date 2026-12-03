@@ -516,6 +516,7 @@ struct ContentView: View {
                 }
                 Text(verbatim: model.record.map { "\($0.ip):\($0.port)" } ?? "— — —")
                     .font(.system(size: 15, weight: .bold, design: .monospaced))
+                    .foregroundStyle(model.recordIsLive ? Color.primary : Color.secondary)
                     .textSelection(.enabled)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -778,6 +779,7 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 deviceGroup
                 wirelessGroup
+                scanGroup
                 qualityGroup
                 runGroup
                 logGroup                 // 撑满剩余高度，底边与左栏提示对齐
@@ -837,9 +839,9 @@ struct ContentView: View {
                 Button("连接") { model.connectWireless() }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .disabled(model.busy || model.record == nil)
-                Button("扫描网段") { model.scanSubnet() }
+                Button("探测局域网") { model.startScan() }
                     .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.busy)
+                    .disabled(model.busy || model.scanRunning)
                 Spacer()
                 Button("清除记录") { model.forgetRecord() }
                     .buttonStyle(PillButtonStyle(kind: .danger, compact: true))
@@ -853,7 +855,8 @@ struct ContentView: View {
     /// 记录 IP / 来源 / 更新时间：横排三列
     private var wirelessSummary: some View {
         HStack(alignment: .top, spacing: 0) {
-            summaryCell(icon: "network", tint: Theme.accent, title: "记录 IP",
+            summaryCell(icon: "network", tint: model.recordIsLive ? Theme.ok : Theme.accent,
+                        title: model.recordIsLive ? "当前 IP" : "上次记录",
                         value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录",
                         mono: true)
             vHairline
@@ -896,6 +899,69 @@ struct ContentView: View {
             .frame(width: 1)
             .padding(.vertical, 1)
             .padding(.horizontal, 8)
+    }
+
+    private var scanGroup: some View {
+        SettingGroup(title: "局域网探测") {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(model.scanRunning ? Theme.accent : (model.scanFound.isEmpty ? Color.secondary.opacity(0.5) : Theme.ok))
+                    .frame(width: 6, height: 6)
+                Text(model.scanPhase)
+                    .font(.system(size: 11.5))
+                    .lineLimit(1)
+                    .foregroundStyle(model.scanRunning || !model.scanFound.isEmpty ? Color.primary : Color.secondary)
+                Spacer(minLength: 6)
+                if model.scanRunning {
+                    Text(verbatim: "\(model.scanScanned)/\(model.scanTotal)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Button(model.scanRunning ? "扫描中…" : "开始探测") { model.startScan() }
+                    .buttonStyle(PillButtonStyle(compact: true))
+                    .disabled(model.scanRunning || model.busy)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            if model.scanRunning {
+                ProgressView(value: Double(model.scanScanned), total: Double(max(model.scanTotal, 1)))
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 9)
+            }
+
+            if !model.scanFound.isEmpty {
+                RowDivider()
+                ForEach(model.scanFound, id: \.self) { ip in
+                    scanRow(ip)
+                }
+            }
+        }
+    }
+
+    private func scanRow(_ ip: String) -> some View {
+        let port = model.record?.port ?? 5555
+        let addr = "\(ip):\(port)"
+        let isLive = model.wirelessDevice?.serial == addr
+        return HStack(spacing: 8) {
+            Image(systemName: "wifi")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isLive ? Theme.ok : Theme.accent)
+                .frame(width: 20)
+            Text(verbatim: addr)
+                .font(.system(size: 11.5, design: .monospaced))
+            if isLive {
+                Chip(text: "当前", tint: Theme.ok, filled: false)
+            }
+            Spacer()
+            Button("连接") { model.connect(to: ip) }
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(model.busy)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
     private var qualityGroup: some View {
