@@ -94,9 +94,11 @@ final class StreamingProcess {
             }
         }
 
-        process.terminationHandler = { [weak self] p in
-            self?.pipe.fileHandleForReading.readabilityHandler = nil
-            self?.onExit?(p.terminationStatus)
+        // 注意：这里必须强引用 self。否则 AppModel 一置空 scrcpyProc，
+        // 对象就被释放，进程退出回调永远不会触发，界面会卡在「投屏中」。
+        process.terminationHandler = { p in
+            self.pipe.fileHandleForReading.readabilityHandler = nil
+            self.onExit?(p.terminationStatus)
         }
 
         do {
@@ -110,5 +112,11 @@ final class StreamingProcess {
     func stop() {
         guard process.isRunning else { return }
         process.terminate()
+    }
+
+    /// 兜底：SIGTERM 没反应时强杀
+    func forceKill() {
+        guard process.isRunning else { return }
+        kill(process.processIdentifier, SIGKILL)
     }
 }

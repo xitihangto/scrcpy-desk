@@ -22,6 +22,13 @@ struct ScrcpyDeskApp: App {
                             NSApp.terminate(nil)
                         }
                     }
+                    if CommandLine.arguments.contains("--stop-test") {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { model.startScrcpy() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { model.stopScrcpy() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 13.0) {
+                            model.append("自测：停止后 running=\(model.running)（应为 false）")
+                        }
+                    }
                     if CommandLine.arguments.contains("--asleep-test") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                             model.simulateAsleep()

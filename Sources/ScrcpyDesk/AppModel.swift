@@ -969,12 +969,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self?.append(line) }
         }
         proc.onExit = { [weak self] code in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.running = false
-                self.append("投屏结束（exit \(code)）")
-                self.updateHint()
-            }
+            DispatchQueue.main.async { self?.finishRun(code: code) }
         }
         scrcpyProc = proc
         proc.start(Tools.scrcpy, args)
@@ -983,9 +978,35 @@ final class AppModel: ObservableObject {
     }
 
     func stopScrcpy() {
-        scrcpyProc?.stop()
+        // 日志里重复刷「已请求停止投屏」就是因为以前这里不判状态，点几次记几次
+        guard running else {
+            if scrcpyProc != nil { scrcpyProc = nil }
+            return
+        }
+        guard let proc = scrcpyProc, proc.isRunning else {
+            finishRun(code: 0)          // 进程其实已经没了，直接收尾
+            return
+        }
+        proc.stop()
+        append("正在停止投屏…")
+
+        // 兜底：3 秒还没退出就强杀，保证按钮一定能恢复
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.running, let p = self.scrcpyProc, p.isRunning else { return }
+            p.forceKill()
+            self.append("投屏进程无响应，已强制结束")
+            self.finishRun(code: -1)
+        }
+    }
+
+    /// 统一的收尾：不管进程是正常退出、被停掉还是被强杀，都走这里
+    private func finishRun(code: Int32) {
         scrcpyProc = nil
-        append("已请求停止投屏")
+        guard running else { return }
+        running = false
+        busy = false
+        append("投屏结束（exit \(code)）")
+        updateHint()
     }
 
     // MARK: 日志
