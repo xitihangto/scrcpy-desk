@@ -161,9 +161,9 @@ struct SegItem: Identifiable {
     let label: String
 }
 
-/// 透明玻璃片：几乎没有白色填充，只靠折射高光、亮边和投影立起来
+/// 透明玻璃片：几乎无填充，靠折射高光、亮棱边、1px 扩散阴影立起来
 struct GlassPill: View {
-    var radius: CGFloat = 7
+    var radius: CGFloat = 8
 
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -174,7 +174,7 @@ struct GlassPill: View {
                 )
             )
             .overlay(
-                // 斜向折射高光：左上亮、中间透、右下一点点反光
+                // 斜向折射高光
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(
                         LinearGradient(
@@ -189,7 +189,7 @@ struct GlassPill: View {
                     )
             )
             .overlay(
-                // 边缘：上亮下暗，像玻璃棱边
+                // 棱边：上亮下暗
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
@@ -199,14 +199,14 @@ struct GlassPill: View {
                         lineWidth: 1.0
                     )
             )
-            // 底缘内阴影：玻璃厚度感
             .overlay(
+                // 底缘内阴影：玻璃厚度
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(
                         LinearGradient(
                             stops: [
                                 .init(color: Color.clear, location: 0.55),
-                                .init(color: Color.black.opacity(0.055), location: 1.0)
+                                .init(color: Color.black.opacity(0.04), location: 1.0)
                             ],
                             startPoint: .top, endPoint: .bottom
                         )
@@ -214,65 +214,95 @@ struct GlassPill: View {
                     .padding(1)
                     .allowsHitTesting(false)
             )
-            .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1.6)
+            // 1px 扩散阴影：用「描边 + 模糊」做成只在外侧的晕，避免透进玻璃片内部
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.20), lineWidth: 2.0)
+                    .blur(radius: 1.3)
+                    .padding(-1)
+            )
     }
 }
 
 struct GlassSegmented: View {
     let items: [SegItem]
     @Binding var selection: String
-    @Namespace private var ns
+
+    @State private var bounce: CGFloat = 1
+
+    private let pad: CGFloat = 2
+    private let gap: CGFloat = 2
+    private let overhang: CGFloat = 1.5     // 玻璃片比内框外扩，压到轨道外侧
+    private let barHeight: CGFloat = 24
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items) { item in
-                let isOn = selection == item.id
-                Text(item.label)
-                    .font(.system(size: 11, weight: isOn ? .semibold : .regular))
-                    .foregroundStyle(isOn ? Theme.accent : Color.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3.5)
-                    .contentShape(Rectangle())
-                    .background {
-                        if isOn {
-                            GlassPill(radius: 7)
-                                .matchedGeometryEffect(id: "glassSel", in: ns)
-                        }
+        GeometryReader { geo in
+            let n = max(items.count, 1)
+            let usable = geo.size.width - pad * 2
+            let w = (usable - gap * CGFloat(n - 1)) / CGFloat(n)
+            let idx = items.firstIndex { $0.id == selection } ?? 0
+
+            ZStack(alignment: .topLeading) {
+                // 轨道
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.black.opacity(0.035), Color.black.opacity(0.11)],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
+                                    startPoint: .top, endPoint: .bottom
+                                ),
+                                lineWidth: 0.8
+                            )
+                    )
+
+                // 玻璃片：比轨道高一圈，落在轨道外沿
+                GlassPill(radius: 8)
+                    .frame(width: w + overhang * 2, height: barHeight + overhang * 2)
+                    .offset(x: pad + CGFloat(idx) * (w + gap) - overhang, y: -overhang)
+                    .scaleEffect(bounce)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.72), value: selection)
+
+                // 文字
+                HStack(spacing: gap) {
+                    ForEach(items) { item in
+                        let isOn = item.id == selection
+                        Text(item.label)
+                            .font(.system(size: 11, weight: isOn ? .semibold : .regular))
+                            .foregroundStyle(isOn ? Theme.accent : Color.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                                    selection = item.id
+                                }
+                            }
                     }
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.33, dampingFraction: 0.72)) {
-                            selection = item.id
-                        }
-                    }
+                }
+                .padding(.horizontal, pad)
+                .frame(width: geo.size.width, height: barHeight)
             }
         }
-        .padding(2)
-        .background {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.black.opacity(0.035), Color.black.opacity(0.11)],
-                                startPoint: .top, endPoint: .bottom
-                            )
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
-                                startPoint: .top, endPoint: .bottom
-                            ),
-                            lineWidth: 0.8
-                        )
-                )
+        .frame(height: barHeight)
+        .onChange(of: selection) { _ in
+            // 切换时先胀一下再弹回（大小回弹）
+            withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { bounce = 1.12 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) { bounce = 1.0 }
+            }
         }
-        .animation(.spring(response: 0.33, dampingFraction: 0.72), value: selection)
     }
 }
 
