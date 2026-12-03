@@ -118,6 +118,8 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
+    private var identifiedThisSession = Set<String>()
+    private var identifiedSerials = Set<String>()
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
     private let demo = CommandLine.arguments.contains("--demo-two")
@@ -189,12 +191,32 @@ final class AppModel: ObservableObject {
                 let before = self.devices.map { "\($0.serial):\($0.state)" }
                 let after = list.map { "\($0.serial):\($0.state)" }
                 self.devices = list
+                self.identifyOnline(list)
                 if before != after {
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(after.isEmpty ? "无" : after.joined(separator: ", "))")
                 }
                 self.syncTarget()
                 self.autoUSBIfNeeded()
             }
+        }
+    }
+
+    /// 对在线设备补一次 getprop（品牌/型号/Android/序列号），会话内每台只问一次
+    private func identifyOnline(_ list: [Device]) {
+        for dev in list where dev.online {
+            guard !identifiedThisSession.contains(dev.serial) else { continue }
+            identifiedThisSession.insert(dev.serial)
+            let ip = String(dev.serial.split(separator: ":").first ?? "")
+            let meta = fetchMeta(serial: dev.serial)
+            guard !meta.brand.isEmpty || !meta.model.isEmpty || !meta.sn.isEmpty else {
+                append("型号读取失败：\(dev.serial)")
+                continue
+            }
+            let sn = meta.sn.isEmpty ? dev.serial : meta.sn
+            main { self.rememberMeta(meta, serial: sn, ip: ip) }
+            guard !identifiedSerials.contains(sn) else { continue }   // USB 与无线是同一台，只报一次
+            identifiedSerials.insert(sn)
+            append("🏷 已识别 \(meta.brand) \(meta.model) · Android \(meta.android) · SN \(sn)")
         }
     }
 
@@ -274,6 +296,7 @@ final class AppModel: ObservableObject {
     private func performRefresh(autoScanIfMissing: Bool = false) {
         _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
         let list = pruneDeadDevices(Self.adbDevices(adbBin))
+        identifyOnline(list)
         main {
             self.devices = list
             self.loadRecord()
