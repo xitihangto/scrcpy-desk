@@ -455,6 +455,17 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
+        .overlay(alignment: .top) {
+            // 标题栏（红绿灯那一行）统一底色，并在下方画一条分割线
+            VStack(spacing: 0) {
+                Color(nsColor: .windowBackgroundColor)
+                    .frame(height: 32)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Spacer(minLength: 0)
+            }
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
         .alert("重置 Scrcpy Desk？", isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { }
             Button("重置", role: .destructive) { model.resetAll() }
