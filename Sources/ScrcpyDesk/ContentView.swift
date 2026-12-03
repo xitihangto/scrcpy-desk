@@ -289,7 +289,6 @@ struct GlassSegmented: View {
                     .frame(width: w + overhang * 2, height: barHeight + overhang * 2)
                     .offset(x: pad + CGFloat(idx) * (w + gap) - overhang, y: -overhang)
                     .scaleEffect(bounce, anchor: bounceAnchor(idx, n))
-                    .animation(.spring(response: 0.34, dampingFraction: 0.72), value: selection)
 
                 // 文字
                 HStack(spacing: gap) {
@@ -302,11 +301,7 @@ struct GlassSegmented: View {
                             .minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity)
                             .contentShape(Rectangle())
-                            .onTapGesture {
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-                                    selection = item.id
-                                }
-                            }
+                            .onTapGesture { select(item.id) }
                     }
                 }
                 .padding(.horizontal, pad)
@@ -314,11 +309,41 @@ struct GlassSegmented: View {
             }
         }
         .frame(height: barHeight)
-        .onChange(of: selection) { _ in
-            // 切换时先胀一下再弹回（大小回弹）
-            withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { bounce = 1.08 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) { bounce = 1.0 }
+        .onAppear {
+            // 调试用：--bounce-demo 时自动在「中间项 ↔ 最后一项」之间来回切，方便录屏判断回弹幅度
+            guard CommandLine.arguments.contains("--bounce-demo") else { return }
+            guard items.count > 2 else { return }
+            var flip = false
+            Timer.scheduledTimer(withTimeInterval: 1.6, repeats: true) { _ in
+                flip.toggle()
+                let target = flip ? items[items.count - 1].id : items[1].id
+                select(target)
+            }
+        }
+    }
+
+    private func isEdge(_ id: String) -> Bool {
+        id == items.first?.id || id == items.last?.id
+    }
+
+    /// 位移和缩放拆成两个事务：
+    /// - 位移：边缘用近乎临界阻尼（不过冲），中间保留弹性
+    /// - 缩放：单独一次 withAnimation，且下一帧再触发，避免被位移事务覆盖
+    private func select(_ id: String) {
+        guard id != selection else { return }
+        let edge = isEdge(id)
+
+        withAnimation(edge ? .spring(response: 0.34, dampingFraction: 0.96)
+                           : .spring(response: 0.32, dampingFraction: 0.72)) {
+            selection = id
+        }
+
+        DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                bounce = edge ? 1.03 : 1.08
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) { bounce = 1.0 }
             }
         }
     }
