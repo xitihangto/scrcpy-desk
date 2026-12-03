@@ -50,19 +50,28 @@ struct GlassPanel<Content: View>: View {
 struct Chip: View {
     let text: String
     var tint: Color = .secondary
+    var filled: Bool = true          // false = 只有文字，不带胶囊底框
 
     var body: some View {
+        if filled {
+            label
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    LinearGradient(colors: [tint.opacity(0.26), tint.opacity(0.10)],
+                                   startPoint: .top, endPoint: .bottom)
+                )
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
+        } else {
+            label.padding(.leading, 2)
+        }
+    }
+
+    private var label: some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(
-                LinearGradient(colors: [tint.opacity(0.26), tint.opacity(0.10)],
-                               startPoint: .top, endPoint: .bottom)
-            )
             .foregroundStyle(tint)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
     }
 }
 
@@ -193,7 +202,7 @@ struct GlassPill: View {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.06)],
+                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.34)],
                             startPoint: .top, endPoint: .bottom
                         ),
                         lineWidth: 1.0
@@ -620,7 +629,8 @@ struct ContentView: View {
                     InfoRow(icon: d.isUSB ? "cable.connector" : "wifi",
                             tint: d.isUSB ? Theme.amber : Theme.accent,
                             title: d.label, value: d.serial) {
-                        Chip(text: d.online ? "在线" : d.state, tint: d.online ? Theme.ok : Theme.bad)
+                        Chip(text: d.online ? "在线" : d.state,
+                             tint: d.online ? Theme.ok : Theme.bad, filled: false)
                     }
                 }
             }
@@ -629,14 +639,7 @@ struct ContentView: View {
 
     private var wirelessGroup: some View {
         SettingGroup(title: "无线") {
-            InfoRow(icon: "network", tint: Theme.accent, title: "记录 IP",
-                    value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录")
-            RowDivider()
-            InfoRow(icon: "arrow.down.left.arrow.up.right", tint: Theme.mint, title: "来源",
-                    value: model.record.map { $0.source == "usb" ? "USB 探测" : "连接回填" } ?? "—")
-            RowDivider()
-            InfoRow(icon: "clock", tint: .secondary, title: "更新时间",
-                    value: model.record?.updated ?? "—")
+            wirelessSummary
             RowDivider()
             HStack(spacing: 8) {
                 Button("重新探测") { model.detectAndRecordIP() }
@@ -653,6 +656,54 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
         }
+    }
+
+    /// 记录 IP / 来源 / 更新时间：横排三列
+    private var wirelessSummary: some View {
+        HStack(alignment: .top, spacing: 0) {
+            summaryCell(icon: "network", tint: Theme.accent, title: "记录 IP",
+                        value: model.record.map { "\($0.ip):\($0.port)" } ?? "未记录",
+                        mono: true)
+            vHairline
+            summaryCell(icon: "arrow.down.left.arrow.up.right", tint: Theme.mint, title: "来源",
+                        value: model.record.map { $0.source == "usb" ? "USB 探测" : "连接回填" } ?? "—",
+                        mono: false)
+            vHairline
+            summaryCell(icon: "clock", tint: .secondary, title: "更新时间",
+                        value: model.record?.updated ?? "—",
+                        mono: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private func summaryCell(icon: String, tint: Color, title: String, value: String, mono: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: value)
+                .font(.system(size: mono ? 11.5 : 12, weight: .medium, design: mono ? .monospaced : .default))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 6)
+    }
+
+    private var vHairline: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(width: 1)
+            .padding(.vertical, 1)
+            .padding(.horizontal, 8)
     }
 
     private var qualityGroup: some View {
