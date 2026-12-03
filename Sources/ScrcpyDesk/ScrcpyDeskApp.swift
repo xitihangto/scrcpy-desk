@@ -9,7 +9,7 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 960, idealWidth: 1040, minHeight: 640, idealHeight: 780)
+                .frame(minWidth: 940, idealWidth: 1040, minHeight: 640, idealHeight: 700)
                 .onAppear {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(true, forKey: key)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-            win.setContentSize(NSSize(width: 1040, height: 780))
+            win.setContentSize(NSSize(width: 1040, height: 700))
             win.center()
         }
     }

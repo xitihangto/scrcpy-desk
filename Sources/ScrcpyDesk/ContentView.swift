@@ -453,6 +453,7 @@ struct ContentView: View {
                 .frame(width: 1)
             main
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
         .alert("重置 Scrcpy Desk？", isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { }
@@ -852,12 +853,11 @@ struct ContentView: View {
                     scanGroup
                     qualityGroup
                     runGroup
-                    logGroup.frame(minHeight: 80, maxHeight: 138)
-                    Spacer(minLength: 0)
+                    logGroup.frame(minHeight: 138, maxHeight: .infinity)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 19)
+                .padding(.bottom, 9)
             }
         }
     }
@@ -1111,18 +1111,24 @@ struct ContentView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 20)
+                Text("编码")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
                                        SegItem(id: "h265", label: "H.265")],
                                selection: $model.prefs.codec)
-                    .frame(width: 122)
+                    .frame(width: 116)
+                Text("帧率")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
                 GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
                                selection: $model.prefs.fps)
-                    .frame(width: 128)
+                    .frame(width: 122)
                 Spacer(minLength: 4)
                 miniToggle("静音", $model.prefs.noAudio)
                 miniToggle("全屏", $model.prefs.fullscreen)
                 miniToggle("保持唤醒", $model.prefs.stayAwake)
-                miniToggle("熄屏", $model.prefs.turnScreenOff)
+                miniToggle("启动即熄屏", $model.prefs.turnScreenOff)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
