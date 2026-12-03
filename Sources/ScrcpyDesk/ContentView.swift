@@ -879,7 +879,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 9)
+                .padding(.bottom, 14)
             }
         }
     }
