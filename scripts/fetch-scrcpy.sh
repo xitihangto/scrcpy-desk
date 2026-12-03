@@ -37,8 +37,7 @@ case "${1:-}" in
   "")
     for cand in \
       "$ROOT/../scrcpy-macos-aarch64-v$VERSION" \
-      "$ROOT/../../scrcpy-macos-aarch64-v$VERSION" \
-      "$HOME/Downloads/安卓投屏/scrcpy-macos-aarch64-v$VERSION"; do
+      "$ROOT/../../scrcpy-macos-aarch64-v$VERSION"; do
       if [ -x "$cand/scrcpy" ]; then copy_from "$cand"; exit 0; fi
     done
     echo "没找到本地 scrcpy 目录，请指定路径或用 --download"; exit 1
