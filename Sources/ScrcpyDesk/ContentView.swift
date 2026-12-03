@@ -243,13 +243,6 @@ struct GlassSegmented: View {
 
     @State private var bounce: CGFloat = 1
 
-    /// 最左/最右的选项从内侧撑开，避免回弹时冲出轨道外沿
-    private func bounceAnchor(_ idx: Int, _ count: Int) -> UnitPoint {
-        if idx <= 0 { return UnitPoint(x: 0, y: 0.5) }
-        if idx >= count - 1 { return UnitPoint(x: 1, y: 0.5) }
-        return .center
-    }
-
     private let pad: CGFloat = 2
     private let gap: CGFloat = 2
     private let overhang: CGFloat = 1.5     // 玻璃片比内框外扩，压到轨道外侧
@@ -290,7 +283,7 @@ struct GlassSegmented: View {
                 GlassPill(radius: 8)
                     .frame(width: w + overhang * 2, height: barHeight + overhang * 2)
                     .offset(x: pad + CGFloat(idx) * (w + gap) - overhang, y: -overhang)
-                    .scaleEffect(bounce, anchor: bounceAnchor(idx, n))
+                    .scaleEffect(bounce)
 
                 // 文字
                 HStack(spacing: gap) {
@@ -335,14 +328,14 @@ struct GlassSegmented: View {
         guard id != selection else { return }
         let edge = isEdge(id)
 
-        withAnimation(edge ? .spring(response: 0.33, dampingFraction: 0.86)
-                           : .spring(response: 0.32, dampingFraction: 0.72)) {
+        // 边缘和中间用同一条位移曲线：边缘不再"刹车"，允许轻微冲过再回弹
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
             selection = id
         }
 
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
-                bounce = edge ? 1.05 : 1.08
+                bounce = edge ? 1.06 : 1.08
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) { bounce = 1.0 }
