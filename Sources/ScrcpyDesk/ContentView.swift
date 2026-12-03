@@ -241,6 +241,13 @@ struct GlassSegmented: View {
 
     @State private var bounce: CGFloat = 1
 
+    /// 最左/最右的选项从内侧撑开，避免回弹时冲出轨道外沿
+    private func bounceAnchor(_ idx: Int, _ count: Int) -> UnitPoint {
+        if idx <= 0 { return UnitPoint(x: 0, y: 0.5) }
+        if idx >= count - 1 { return UnitPoint(x: 1, y: 0.5) }
+        return .center
+    }
+
     private let pad: CGFloat = 2
     private let gap: CGFloat = 2
     private let overhang: CGFloat = 1.5     // 玻璃片比内框外扩，压到轨道外侧
@@ -281,7 +288,7 @@ struct GlassSegmented: View {
                 GlassPill(radius: 8)
                     .frame(width: w + overhang * 2, height: barHeight + overhang * 2)
                     .offset(x: pad + CGFloat(idx) * (w + gap) - overhang, y: -overhang)
-                    .scaleEffect(bounce)
+                    .scaleEffect(bounce, anchor: bounceAnchor(idx, n))
                     .animation(.spring(response: 0.34, dampingFraction: 0.72), value: selection)
 
                 // 文字
@@ -309,7 +316,7 @@ struct GlassSegmented: View {
         .frame(height: barHeight)
         .onChange(of: selection) { _ in
             // 切换时先胀一下再弹回（大小回弹）
-            withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { bounce = 1.12 }
+            withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { bounce = 1.08 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) { bounce = 1.0 }
             }
@@ -441,7 +448,6 @@ struct ContentView: View {
             statusCard
             detectCard
             qualityCard
-            Spacer(minLength: 0)
             aboutCard
             hintCard
         }
@@ -570,40 +576,104 @@ struct ContentView: View {
     }
 
     private var aboutCard: some View {
-        GlassPanel(tint: Theme.accent) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                    Text("关于")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("v" + appVersion)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                HStack(spacing: 5) {
-                    Image(systemName: "person.crop.circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text("@xitihangto")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .textSelection(.enabled)
-                }
-                Text("仓库 scrcpy-desk · 基于 scrcpy \(model.version)")
-                    .font(.system(size: 9.5))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Text("关于")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("v" + appVersion)
+                    .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    openRepo()
-                } label: {
-                    Label("在 GitHub 上查看", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .padding(.top, 1)
             }
+
+            Text("把 scrcpy 包成图形界面的 macOS 小工具：插线读 IP、切无线、挑画质、一键投屏。")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 1)
+
+            HStack(spacing: 5) {
+                Image(systemName: "person.crop.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("@xitihangto")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .textSelection(.enabled)
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                bullet("插线读 IP，一键切无线")
+                bullet("画质参数自动记住")
+                bullet("运行日志落盘 last.log")
+            }
+            .padding(.vertical, 2)
+
+            HStack(spacing: 5) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("scrcpy-desk · scrcpy \(model.version)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            Text("仅供个人自用。scrcpy 由 Romain Vimont 开发，Apache-2.0 许可。")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)      // 按钮贴到卡片底部，避免整块空着
+
+            Button {
+                openRepo()
+            } label: {
+                Label("在 GitHub 上查看", systemImage: "arrow.up.right.square")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(
+                        LinearGradient(colors: [Theme.accent.opacity(0.16), Theme.accent.opacity(0.04)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
+            }
+        }
+        .shadow(color: .black.opacity(0.06), radius: 10, y: 4)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(Theme.accent.opacity(0.75))
+            Text(text)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
