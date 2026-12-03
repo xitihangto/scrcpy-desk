@@ -173,6 +173,10 @@ final class AppModel: ObservableObject {
         ]
         applyDemoScanFinished()
         append("🧪 DEMO 模式：2 台在线设备 + 1 台未授权，所有写入已禁用")
+        if ProcessInfo.processInfo.arguments.contains("--measure") {
+            // 灌满日志，让日志区出现滚动，便于验证自绘滚动条会跟着动
+            for i in 0..<60 { append("调试日志行 \(i) · 用于验证滚动条跟随滚动而变化位置") }
+        }
     }
 
     private func applyDemoScanFinished() {

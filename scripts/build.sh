@@ -17,7 +17,7 @@ swiftc \
   -O -g \
   -swift-version 5 \
   -parse-as-library \
-  -target arm64-apple-macos13.0 \
+  -target arm64-apple-macos15.0 \
   -o "$BIN/ScrcpyDesk" \
   $(find "$ROOT/Sources" -name '*.swift' | sort)
 

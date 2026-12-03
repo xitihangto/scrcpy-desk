@@ -1,49 +1,58 @@
 import SwiftUI
 
-private struct ThinOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
-private struct ThinHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
-/// 自己画的细滚动条容器：隐藏系统滚动条，只用一根 3pt 宽的淡色胶囊
+/// 自绘细滚动条容器：隐藏系统滚动条，只用 3pt 宽的淡色胶囊。
+/// 滚动位置/内容高度用 ScrollGeometry 实时读取（macOS 15+），保证滚动时条子跟着动。
 struct ThinScroll<Content: View>: View {
-    var fillViewport = false                              // 内容不足一屏时撑满，方便把日志压到底
+    var fillViewport = false
     var onLayout: ((_ viewport: CGFloat, _ content: CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+
+    private var debugScroll: Bool { ProcessInfo.processInfo.arguments.contains("--measure") }
 
     var body: some View {
         GeometryReader { geo in
+            let vp = viewport > 0 ? viewport : geo.size.height
             ScrollView(.vertical) {
                 content()
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear
-                                .preference(key: ThinOffsetKey.self,
-                                            value: -proxy.frame(in: .named("thinScrollSpace")).minY)
-                                .onAppear {
-                                    contentHeight = proxy.size.height
-                                    onLayout?(geo.size.height, proxy.size.height)
-                                }
-                                .onChange(of: proxy.size.height) { h in
-                                    contentHeight = h
-                                    onLayout?(geo.size.height, h)
-                                }
-                        }
-                    )
-                    .frame(minHeight: fillViewport ? geo.size.height : nil, alignment: .top)
+                    .frame(minHeight: fillViewport ? vp : nil, alignment: .top)
             }
-            .coordinateSpace(name: "thinScrollSpace")
             .scrollIndicators(.never)
-            .onPreferenceChange(ThinOffsetKey.self) { offset = $0 }
-            .overlay(alignment: .topTrailing) { indicator(viewport: geo.size.height) }
+            .onScrollGeometryChange(for: ThinGeo.self) { g in
+                ThinGeo(offset: g.contentOffset.y,
+                        content: g.contentSize.height,
+                        viewport: g.containerSize.height)
+            } action: { _, new in
+                let heightChanged = abs(new.content - contentHeight) > 0.5
+                    || abs(new.viewport - viewport) > 0.5
+                let offsetChanged = abs(new.offset - offset) > 0.5
+                offset = new.offset
+                contentHeight = new.content
+                viewport = new.viewport
+                if heightChanged {
+                    onLayout?(new.viewport, new.content)
+                }
+                if heightChanged || offsetChanged {
+                    logScroll(new)   // 仅 --measure 时落盘
+                }
+            }
+            .overlay(alignment: .topTrailing) { indicator(viewport: vp) }
+        }
+    }
+
+    private func logScroll(_ g: ThinGeo) {
+        guard debugScroll else { return }
+        let line = String(format: "offset=%.1f content=%.1f viewport=%.1f\n", g.offset, g.content, g.viewport)
+        let url = URL(fileURLWithPath: "/tmp/thinscroll.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            defer { try? h.close() }
+            h.seekToEndOfFile()
+            h.write(Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
         }
     }
 
@@ -57,12 +66,18 @@ struct ThinScroll<Content: View>: View {
 
         if needsBar {
             Capsule()
-                .fill(Color.primary.opacity(0.26))          // 比系统默认淡一档
+                .fill(Color.primary.opacity(0.26))
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
-                .frame(width: 3, height: thumbHeight)       // 3pt 细条
+                .frame(width: 3, height: thumbHeight)
                 .padding(.trailing, 2)
                 .offset(y: 6 + (track - thumbHeight) * progress)
                 .allowsHitTesting(false)
         }
     }
+}
+
+struct ThinGeo: Equatable {
+    var offset: CGFloat
+    var content: CGFloat
+    var viewport: CGFloat
 }
