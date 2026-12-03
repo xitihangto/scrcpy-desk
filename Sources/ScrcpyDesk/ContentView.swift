@@ -1197,9 +1197,17 @@ struct ContentView: View {
             .disabled((model.devices.isEmpty || model.isUndecided) && !model.running)
             .padding(.horizontal, 2)
 
-            Text(launchSubtitle)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+            if model.prefs.fullscreen {
+                (Text(launchSubtitle)
+                 + Text("（全屏过程中可按 Alt+F 退出全屏）")
+                    .foregroundColor(Theme.rose))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(launchSubtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
