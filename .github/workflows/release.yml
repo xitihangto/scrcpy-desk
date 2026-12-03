@@ -1,0 +1,36 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取 scrcpy 二进制
+        run: ./scripts/fetch-scrcpy.sh --download
+
+      - name: 编译
+        run: ./scripts/build.sh
+
+      - name: 打包
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent ScrcpyDesk.app ScrcpyDesk-macos-arm64.zip
+          shasum -a 256 ScrcpyDesk-macos-arm64.zip > ScrcpyDesk-macos-arm64.zip.sha256
+          ls -lh
+
+      - name: 上传到 release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ScrcpyDesk-macos-arm64.zip
+            dist/ScrcpyDesk-macos-arm64.zip.sha256
+          generate_release_notes: true
