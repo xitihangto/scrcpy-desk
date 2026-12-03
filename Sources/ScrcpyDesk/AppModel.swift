@@ -108,6 +108,8 @@ final class AppModel: ObservableObject {
 
     private var scrcpyProc: StreamingProcess?
     private let adbBin = Tools.adb
+    /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
+    private let demo = CommandLine.arguments.contains("--demo-two")
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
     private let mdns = MDNSProbe()
     private var known: [String: KnownDevice] = [:]
@@ -118,6 +120,10 @@ final class AppModel: ObservableObject {
         loadRecord()
         loadKnown()
         appendNow("Scrcpy Desk 启动")
+        if demo {
+            applyDemo()
+            return
+        }
         mdns.onChange = { [weak self] serials in
             DispatchQueue.main.async {
                 self?.mdnsSerials = serials
@@ -137,6 +143,47 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: 演示模式
+
+    private func applyDemo() {
+        version = "3.3.3"
+        ready = true
+        devices = [
+            Device(serial: "192.168.1.34:5555", state: "device", model: "ABR_AL00", isUSB: false),
+            Device(serial: "192.168.1.51:5555", state: "device", model: "23013RK75C", isUSB: false)
+        ]
+        record = DeviceRecord(ip: "192.168.1.34", port: 5555,
+                              serial_usb: "FPP0221914004477", model: "ABR-AL00",
+                              source: "scan", updated: "2026-12-03 22:45:00")
+        known = [
+            "FPP0221914004477": KnownDevice(serial: "FPP0221914004477", brand: "HUAWEI",
+                                             model: "ABR-AL00", android: "12",
+                                             lastIP: "192.168.1.34", lastSeen: "2026-12-03 22:45:00"),
+            "8f3a2b1c": KnownDevice(serial: "8f3a2b1c", brand: "Xiaomi",
+                                    model: "23013RK75C", android: "14",
+                                    lastIP: "192.168.1.51", lastSeen: "2026-12-01 09:12:00")
+        ]
+        applyDemoScanFinished()
+        append("🧪 DEMO 模式：2 台在线设备 + 1 台未授权，所有写入已禁用")
+    }
+
+    private func applyDemoScanFinished() {
+        scanRunning = false
+        scanScanned = scanTotal
+        discovered = [
+            DiscoveredDevice(ip: "192.168.1.34", port: 5555, serial: "FPP0221914004477",
+                             brand: "HUAWEI", model: "ABR-AL00", android: "12", state: "device"),
+            DiscoveredDevice(ip: "192.168.1.51", port: 5555, serial: "8f3a2b1c",
+                             brand: "Xiaomi", model: "23013RK75C", android: "14", state: "device"),
+            DiscoveredDevice(ip: "192.168.1.62", port: 5555, serial: "", brand: "", model: "",
+                             android: "", state: "unauthorized")
+        ]
+        targetSerial = "192.168.1.34:5555"
+        scanPhase = "发现 2 台，待选择"
+        hint = "发现 2 台 adb 设备，默认选上次那台（HUAWEI ABR-AL00），可换"
+        busy = false
+    }
+
     // MARK: 线程辅助
 
     private func main(_ block: @escaping () -> Void) {
@@ -146,7 +193,7 @@ final class AppModel: ObservableObject {
     // MARK: 刷新
 
     func refresh() {
-        guard ready else { return }
+        guard !demo, ready else { return }
         adbQueue.async { [weak self] in self?.performRefresh() }
     }
 
@@ -256,7 +303,10 @@ final class AppModel: ObservableObject {
     // MARK: USB 探测
 
     func detectAndRecordIP() {
-        guard ready else { return }
+        guard !demo, ready else {
+            if demo { append("🧪 DEMO：插线探测在演示里不执行（本机无 USB 设备）") }
+            return
+        }
         guard let usb = usbDevice else {
             hint = "没看到 USB 设备。请先插上数据线，并确认手机上「允许 USB 调试」已点确定"
             return
@@ -378,6 +428,7 @@ final class AppModel: ObservableObject {
     }
 
     func connectWireless() {
+        if demo { append("🧪 DEMO：连接动作不执行（模拟设备不会真的连）"); return }
         guard let rec = record else {
             hint = "还没有记录过 IP，请插线后点「USB 插线探测」"
             return
@@ -412,10 +463,15 @@ final class AppModel: ObservableObject {
         targetSerial = d.addr
         hint = "已选定 \(d.title)（\(d.addr)）"
         append("✅ 已选定 \(d.title) · \(d.addr)")
+        if demo {
+            scanPhase = "已选定 \(d.addr)"
+            return
+        }
         refresh()
     }
 
     func disconnectWireless() {
+        if demo { append("🧪 DEMO：断开动作不执行"); return }
         guard let rec = record else { return }
         let ip = rec.ip
         let port = rec.port
@@ -428,6 +484,7 @@ final class AppModel: ObservableObject {
     }
 
     func forgetRecord() {
+        if demo { record = nil; append("🧪 DEMO：已清除演示记录"); return }
         try? FileManager.default.removeItem(at: Paths.deviceFile)
         record = nil
         append("已清除 IP 记录")
@@ -437,6 +494,16 @@ final class AppModel: ObservableObject {
     // MARK: 局域网探测
 
     func startScan(reason: String? = nil) {
+        if demo {
+            append("🧪 DEMO：扫描用预置的两台模拟设备代替")
+            scanRunning = true
+            scanScanned = 0
+            scanTotal = 254
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self.applyDemoScanFinished()
+            }
+            return
+        }
         guard ready, !scanRunning else { return }
         guard let myIP = LocalNetwork.primaryIPv4(),
               let base = LocalNetwork.subnetPrefix(of: myIP) else {
@@ -624,6 +691,7 @@ final class AppModel: ObservableObject {
         guard !key.isEmpty else { return }
         known[key] = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
                                  android: meta.android, lastIP: ip, lastSeen: Self.stamp())
+        guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(known) { try? data.write(to: knownURL) }
@@ -640,6 +708,7 @@ final class AppModel: ObservableObject {
     // MARK: 启动投屏
 
     func startScrcpy() {
+        if demo { append("🧪 DEMO：投屏不执行（模拟设备）"); return }
         guard ready else { hint = "组件缺失，无法启动"; return }
         guard !running else { return }
 
@@ -699,7 +768,7 @@ final class AppModel: ObservableObject {
         persist(line: trimmed)
     }
 
-    private var logURL: URL { Paths.support.appendingPathComponent("last.log") }
+    private var logURL: URL { Paths.support.appendingPathComponent(demo ? "demo.log" : "last.log") }
 
     private func persist(line: String) {
         let url = logURL
@@ -727,6 +796,7 @@ final class AppModel: ObservableObject {
     }
 
     private func saveRecord(_ rec: DeviceRecord) {
+        guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(rec) { try? data.write(to: Paths.deviceFile) }
@@ -739,6 +809,7 @@ final class AppModel: ObservableObject {
     }
 
     private func savePrefs() {
+        guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(prefs) { try? data.write(to: Paths.settingsFile) }
