@@ -1148,18 +1148,21 @@ struct ContentView: View {
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
                                        SegItem(id: "h265", label: "H.265")],
                                selection: $model.prefs.codec)
-                    .frame(width: 140)
+                    .frame(minWidth: 116, maxWidth: .infinity)      // 跟着窗口宽度自适应
                 Text("帧率")
                     .font(.system(size: 12.5))
+                    .fixedSize()
                     .padding(.leading, 2)
                 GlassSegmented(items: zip(fpsValues, fpsLabels).map { SegItem(id: $0.0, label: $0.1) },
                                selection: $model.prefs.fps)
-                    .frame(width: 140)
-                Spacer(minLength: 4)
-                miniToggle("静音", $model.prefs.noAudio)
-                miniToggle("全屏", $model.prefs.fullscreen)
-                miniToggle("保持唤醒", $model.prefs.stayAwake)
-                miniToggle("启动即熄屏", $model.prefs.turnScreenOff)
+                    .frame(minWidth: 116, maxWidth: .infinity)      // 同上
+                HStack(spacing: 8) {
+                    miniToggle("静音", $model.prefs.noAudio)
+                    miniToggle("全屏", $model.prefs.fullscreen)
+                    miniToggle("保持唤醒", $model.prefs.stayAwake)
+                    miniToggle("启动即熄屏", $model.prefs.turnScreenOff)
+                }
+                .fixedSize()                                            // 开关文字绝不压缩
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
