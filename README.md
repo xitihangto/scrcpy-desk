@@ -1,6 +1,6 @@
 # Scrcpy Desk
 
-**v0.5.0** · macOS 上的 scrcpy 无线投屏控制台
+**v0.6.0** · macOS 上的 scrcpy 无线投屏控制台
 
 把日常用 scrcpy 的那套命令行（插线读 IP → 切无线 → 调画质 → 投屏）包成一个图形界面。自用工具，界面走「淡雅 + 水晶玻璃」风格，不联网、不统计、不自动更新。
 
@@ -114,6 +114,7 @@ make install                         # 装到 /Applications
 | 多设备 | 一律不自动连，列清单由用户点选；未选定前不显示 IP；投屏目标可切换 |
 | 有线兜底 | 无线走不通（手机走流量、不在同一网段、connect 失败）时自动走 USB 投屏，仍是同一个按钮 |
 | 启动即识别 | 启动后对在线设备立刻读一次 `getprop`，不用先扫描就能看到品牌 / 型号 / Android / 序列号 |
+| 只认真实网络 | 用 `getifaddrs` 读网卡标志位，跳过所有 `IFF_POINTOPOINT`（Tailscale / WireGuard / OpenVPN 的 utun），探测时还绑定源地址，虚拟网段绝不会被扫 |
 | 画质参数 | 分辨率（原生/1920/1600/1280/1024）、码率（100M/16M/12M/8M/4M）、编码（H.264/H.265）、帧率（不限/60/30）、静音、全屏、保持唤醒、启动即熄屏 |
 | 运行日志 | scrcpy 实时输出，同时落盘 `~/Library/Application Support/ScrcpyDesk/last.log` |
 | 重置 | 带确认框，一键清空 IP 记录、机型缓存、画质设置，恢复成刚安装的状态 |
@@ -130,6 +131,7 @@ make install                         # 装到 /Applications
 - **仅 Apple Silicon + macOS 15+**：见上方说明
 - **未签名公证**：自用工具，没有 Apple 开发者证书，浏览器下载会被 Gatekeeper 拦（用 `curl` 或 `xattr` 解决）
 - **纯血鸿蒙（HarmonyOS NEXT）不支持**：没有 `app_process` / APK 运行时，scrcpy-server 起不来；连接层是 hdc 不是 adb。HarmonyOS 4.x 及更早（Android 底子）不受影响
+- **VPN / Tailscale 的网段不会被扫描**：这是故意的。虚拟网段上也不会投屏（手机在虚拟网里投出来也是糊的）
 - **不做多设备同时投屏**：一次只投一台
 
 ---
@@ -188,6 +190,14 @@ scripts/build-demo.sh            # 生成演示包（两台模拟设备，不碰
 ---
 
 ## 更新日志
+
+### v0.6.0
+
+- **彻底排除虚拟网络**：网卡识别改用 `getifaddrs` 标志位，跳过 `IFF_POINTOPOINT`（Tailscale / WireGuard / OpenVPN）；
+  只扫真实网卡所在的 /24，探测 socket 还会绑定源地址，防止流量被 VPN 接走导致「整段端口都开着」
+- 探测候选上限 5 台，列表同样截断，异常时不会刷出几百行
+- 编码/帧率那一行改成随窗口自适应变宽；最小窗口宽度 940 → 1010，保证开关文字不被挤掉
+- 左上角品牌图标换成 app 自身图标（纯白圆角块，无描边），鼠标悬停有弹性缩放；移除右侧版本号胶囊
 
 ### v0.5.0
 
