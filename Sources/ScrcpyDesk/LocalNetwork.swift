@@ -22,6 +22,21 @@ enum LocalNetwork {
         "192.168.64", "192.168.56", "192.168.99", "10.0.2", "172.17", "172.18"
     ]
 
+    /// 默认路由所在的网卡（主网卡）。它的网段必须始终可扫——
+    /// 万一用户的真实 Wi-Fi 恰好就是 192.168.64.x，也不能因为"长得像 VM 网段"就拒掉。
+    private static var primaryIfaceCache: String? = nil
+
+    static func primaryInterface() -> String {
+        if let c = primaryIfaceCache { return c }
+        let r = Shell.run("/sbin/route", ["-n", "get", "default"], timeout: 3)
+        var name = ""
+        for line in r.output.split(separator: "\n") where line.contains("interface:") {
+            name = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) ?? ""
+        }
+        primaryIfaceCache = name
+        return name
+    }
+
     static func isVirtualInterface(_ name: String) -> Bool {
         virtualPrefixes.contains { name.hasPrefix($0) }
     }
@@ -75,7 +90,9 @@ enum LocalNetwork {
             guard isLanAddress(ip) else { continue }
             let ifName = String(cString: ifa.ifa_name)
             guard isScannableInterface(ifName) else { continue }        // 只认硬件网口
-            if let prefix = subnetPrefix(of: ip), virtualSubnets.contains(prefix) { continue }
+            // 虚拟网段黑名单只对"非主网卡"生效；主网卡无论什么网段都要能扫
+            if ifName != primaryInterface(),
+               let prefix = subnetPrefix(of: ip), virtualSubnets.contains(prefix) { continue }
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,
                                 broadcast: flags & IFF_BROADCAST != 0))
