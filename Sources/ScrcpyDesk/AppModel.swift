@@ -932,6 +932,9 @@ final class AppModel: ObservableObject {
         busy = true
         append(reason ?? "开始探测局域网 \(port) 端口")
         append("🌐 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
+        if LocalNetwork.allowVirtualNIC {
+            append("⚠️ 测试模式：已放行虚拟网卡（正式使用请去掉 --allow-virtual-nic）")
+        }
         let skipped = LocalNetwork.skippedVirtualInterfaces()
         if !skipped.isEmpty {
             append("🚫 已忽略虚拟网卡：\(skipped.joined(separator: "、"))")

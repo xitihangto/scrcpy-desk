@@ -16,27 +16,6 @@ enum LocalNetwork {
                                           "bridge", "tap", "tun", "gif", "stf", "p2p", "ap",
                                           "awdl", "llw", "anpi", "utun"]
 
-    /// 常见虚拟化产品的默认网段：即使网卡名字认不出来，也把这些 /24 拒掉
-    /// （UTM/QEMU 用户态、VirtualBox host-only、Docker bridge、QEMU 默认）
-    private static let virtualSubnets: Set<String> = [
-        "192.168.64", "192.168.56", "192.168.99", "10.0.2", "172.17", "172.18"
-    ]
-
-    /// 默认路由所在的网卡（主网卡）。它的网段必须始终可扫——
-    /// 万一用户的真实 Wi-Fi 恰好就是 192.168.64.x，也不能因为"长得像 VM 网段"就拒掉。
-    private static var primaryIfaceCache: String? = nil
-
-    static func primaryInterface() -> String {
-        if let c = primaryIfaceCache { return c }
-        let r = Shell.run("/sbin/route", ["-n", "get", "default"], timeout: 3)
-        var name = ""
-        for line in r.output.split(separator: "\n") where line.contains("interface:") {
-            name = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) ?? ""
-        }
-        primaryIfaceCache = name
-        return name
-    }
-
     static func isVirtualInterface(_ name: String) -> Bool {
         virtualPrefixes.contains { name.hasPrefix($0) }
     }
@@ -59,8 +38,14 @@ enum LocalNetwork {
         return set
     }
 
+    /// 测试开关：在虚拟机里跑（客户机网卡本身就是虚拟网卡）时，用 --allow-virtual-nic 临时放行
+    static var allowVirtualNIC: Bool {
+        ProcessInfo.processInfo.arguments.contains("--allow-virtual-nic")
+    }
+
     /// 允许扫描的接口：硬件白名单 ∩ 非虚拟前缀
     static func isScannableInterface(_ name: String) -> Bool {
+        if allowVirtualNIC { return true }        // 仅调试/虚拟机测试用
         if isVirtualInterface(name) { return false }
         let hw = hardwarePorts()
         if hw.isEmpty { return name.hasPrefix("en") }   // 命令失败时的兜底
@@ -90,9 +75,7 @@ enum LocalNetwork {
             guard isLanAddress(ip) else { continue }
             let ifName = String(cString: ifa.ifa_name)
             guard isScannableInterface(ifName) else { continue }        // 只认硬件网口
-            // 虚拟网段黑名单只对"非主网卡"生效；主网卡无论什么网段都要能扫
-            if ifName != primaryInterface(),
-               let prefix = subnetPrefix(of: ip), virtualSubnets.contains(prefix) { continue }
+
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,
                                 broadcast: flags & IFF_BROADCAST != 0))
