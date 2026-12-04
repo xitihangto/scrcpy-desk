@@ -1,6 +1,6 @@
 # Scrcpy Desk
 
-**v0.9.0** · macOS 上的 scrcpy 无线投屏控制台
+**v0.9.1** · macOS 上的 scrcpy 无线投屏控制台
 
 把日常用 scrcpy 的那套命令行（插线读 IP → 切无线 → 调画质 → 投屏）包成一个图形界面。自用工具，界面走「淡雅 + 水晶玻璃」风格，不联网、不统计、不自动更新。
 
@@ -71,12 +71,21 @@ make install                         # 装到 /Applications
 
 | 项 | 要求 | 说明 |
 |---|---|---|
-| 芯片 | **Apple Silicon（M 系列）** | 内嵌的 scrcpy 是上游 `macos-aarch64` 构建 |
+| 芯片 | **Apple Silicon（M 系列）或 Intel** | 两个架构都有独立安装包，内嵌的 scrcpy 与包架构一致 |
 | 系统 | **macOS 15+** | 用了 `onScrollGeometryChange` 等新 API |
 | 手机 | Android 5.0+ 且能开 USB 调试 | 需要先插一次线（见下方限制） |
 | 其他 | 无需安装 adb / scrcpy | 全部内嵌在 app 包里 |
 
-**关于 Intel Mac**：目前**不支持**。原因很直接——app 本体和它捆绑的 `scrcpy` 都是 arm64 构建，Intel 上跑不起来。上游确实提供 `macos-x86_64` 的 scrcpy 构建，所以做 Intel 版在技术上是可行的（需要单独编一个 x86_64/universal 包并换掉内嵌二进制），但我手头没有 Intel 机器验证，所以暂不提供，也不做假承诺。需要的话可以提 issue。
+**关于 Intel Mac**：**已支持**（v0.9.0 起）。发布两个独立安装包，各自内嵌对应架构的 `scrcpy`：
+
+| 机器 | 下载 |
+|---|---|
+| Apple Silicon | `ScrcpyDesk-macos-arm64.zip` |
+| Intel | `ScrcpyDesk-macos-x86_64.zip` |
+
+需要说明的是：x86_64 包是在 Apple Silicon 上**交叉编译**的，我用 Rosetta 跑过一轮（能启动、能识别设备），但**没有在真 Intel 机器上实测过**。如果遇到问题欢迎提 issue。
+
+两个平台都不是 universal 包，一是体积翻倍没必要，二是内嵌的 `scrcpy` 本身就是独立编译产物，只能随包走。
 
 ---
 
@@ -144,7 +153,7 @@ make install                         # 装到 /Applications
 
 - **必须插线一次**：HarmonyOS / 部分国产 ROM 没有「无线调试」开关，只能靠 USB 打开 `adb tcpip 5555`。手机重启后 5555 会失效，需要再插一次线（或者用无线调试的手机则无此问题）
 - **扫描要亮屏 + 同一 Wi-Fi**：手机息屏时首包可能很慢，所以扫描做了两轮超时；跨网段 / 访客网络扫不到
-- **仅 Apple Silicon + macOS 15+**：见上方说明
+- **仅 macOS 15+**：需要新版系统（用到了 `onScrollGeometryChange` 等 API），Intel 与 Apple Silicon 均可
 - **未签名公证**：自用工具，没有 Apple 开发者证书，浏览器下载会被 Gatekeeper 拦（用 `curl` 或 `xattr` 解决）
 - **纯血鸿蒙（HarmonyOS NEXT）不支持**：没有 `app_process` / APK 运行时，scrcpy-server 起不来；连接层是 hdc 不是 adb。HarmonyOS 4.x 及更早（Android 底子）不受影响
 - **VPN / Tailscale 的网段不会被扫描**：这是故意的。虚拟网段上也不会投屏（手机在虚拟网里投出来也是糊的）
@@ -206,6 +215,11 @@ scripts/build-demo.sh            # 生成演示包（两台模拟设备，不碰
 ---
 
 ## 更新日志
+
+### v0.9.1
+
+- 修 README 的过时说明：v0.9.0 已支持 Intel，但「系统要求」仍写着仅 Apple Silicon
+- 新增 Intel 支持方式的说明（两个独立包 + 交叉编译，Rosetta 验证过但未上真 Intel 机）
 
 ### v0.9.0
 
