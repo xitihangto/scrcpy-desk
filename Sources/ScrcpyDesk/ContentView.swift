@@ -34,7 +34,7 @@ enum Theme {
 struct GlassPanel<Content: View>: View {
     var tint: Color = .clear
     var tint2: Color? = nil          // 第二停靠色（双色渐变）
-    var radius: CGFloat = 16
+    var radius: CGFloat = 13.5
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -155,9 +155,9 @@ struct LaunchButtonStyle: ButtonStyle {
                                startPoint: .top, endPoint: .bottom)
             )
             .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .strokeBorder(
                         LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
                                        startPoint: .top, endPoint: .bottom),
@@ -364,19 +364,19 @@ struct SettingGroup<Content: View>: View {
             VStack(spacing: 0) { content }
                 .background {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.ultraThinMaterial)
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .fill(
                                 LinearGradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0.10)],
                                                startPoint: .top, endPoint: .bottom)
                             )
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.42), lineWidth: 1)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(Color.black.opacity(crisp ? 0.16 : 0.05),
                                       lineWidth: crisp ? 1.0 : 0.5)
                 )
@@ -802,14 +802,14 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [Theme.pinkDeep, Theme.pinkBright],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [Color.white.opacity(0.66), Theme.pinkDeep.opacity(0.20)],
@@ -862,9 +862,9 @@ struct ContentView: View {
             LinearGradient(colors: [Color.white.opacity(0.32), Color.white.opacity(0.10)],
                            startPoint: .top, endPoint: .bottom)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
         )
     }
