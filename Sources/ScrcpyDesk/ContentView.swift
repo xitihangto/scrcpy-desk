@@ -202,8 +202,8 @@ struct LaunchButtonStyle: ButtonStyle {
                     ZStack {
                         LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.80)],
                                        startPoint: .top, endPoint: .bottom)
-                        // 悬停：整体略微提亮（不做缩放，按钮太大，缩放 1px 反而突兀）
-                        Color.white.opacity(hovering && enabled ? 0.10 : 0)
+                        // 悬停：整体略微压暗（备选方案，与提亮版对比手感）
+                        Color.black.opacity(hovering && enabled ? 0.12 : 0)
                     }
                 )
                 .foregroundStyle(Color.white.opacity(hovering && enabled ? 1.0 : 0.95))
@@ -216,8 +216,8 @@ struct LaunchButtonStyle: ButtonStyle {
                             lineWidth: 1
                         )
                 )
-                .shadow(color: Theme.accent.opacity(enabled ? (hovering ? 0.38 : 0.30) : 0),
-                        radius: hovering ? 14 : 12, y: 4)
+                .shadow(color: Theme.accent.opacity(enabled ? (hovering ? 0.34 : 0.30) : 0),
+                        radius: hovering ? 13 : 12, y: 4)
                 .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
                 .animation(.easeOut(duration: 0.14), value: hovering)
                 .onHover { inside in hovering = inside }
