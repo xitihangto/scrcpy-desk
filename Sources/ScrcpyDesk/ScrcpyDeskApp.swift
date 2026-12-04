@@ -31,7 +31,7 @@ struct ScrcpyDeskApp: App {
                     }
                     if CommandLine.arguments.contains("--asleep-test") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            model.simulateAsleep()
+                            model.simulateAsleepThenRecover()
                         }
                     }
                     if CommandLine.arguments.contains("--scan-test") {

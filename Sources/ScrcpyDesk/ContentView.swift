@@ -1021,7 +1021,8 @@ struct ContentView: View {
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                Button(model.scanRunning ? "扫描中…" : "开始探测") { model.startScan() }
+                Button(model.scanRunning ? "扫描中…"
+                       : (model.wirelessDevice != nil ? "重新探测" : "开始探测")) { model.startScan() }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .disabled(model.scanRunning || model.busy)
             }

@@ -121,6 +121,7 @@ final class AppModel: ObservableObject {
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
     private var identifiedThisSession = Set<String>()
+    private var lastLoggedHint = ""
     private var identifiedSerials = Set<String>()
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
@@ -200,6 +201,8 @@ final class AppModel: ObservableObject {
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
                 }
                 self.syncTarget()
+                self.refreshDiscoveredStates(list)
+                self.updateHint()
                 self.autoUSBIfNeeded()
             }
         }
@@ -221,6 +224,24 @@ final class AppModel: ObservableObject {
             guard !identifiedSerials.contains(sn) else { continue }   // USB 与无线是同一台，只报一次
             identifiedSerials.insert(sn)
             append("🏷 已识别 \(meta.brand) \(meta.model) · Android \(meta.android) · SN \(sn)")
+        }
+    }
+
+    /// 设备后来连上了：把探测列表里对应的行同步成「已识别」，别让界面自相矛盾
+    private func refreshDiscoveredStates(_ list: [Device]) {
+        guard !discovered.isEmpty else { return }
+        for (idx, row) in discovered.enumerated() where row.state != "device" {
+            guard list.contains(where: { $0.serial == row.addr && $0.online }) else { continue }
+            var fixed = row
+            fixed.state = "device"
+            if let k = knownInfo(for: row.addr) {
+                fixed.serial = k.serial
+                fixed.brand = k.brand
+                fixed.model = k.model
+                fixed.android = k.android
+            }
+            discovered[idx] = fixed
+            append("🧩 探测行已同步：\(row.addr) → 已识别")
         }
     }
 
@@ -402,6 +423,12 @@ final class AppModel: ObservableObject {
     }
 
     private func updateHint() {
+        defer {
+            if ProcessInfo.processInfo.arguments.contains("--measure"), hint != lastLoggedHint {
+                lastLoggedHint = hint
+                append("💬 提示：\(hint)｜探测行：\(scanPhase)")
+            }
+        }
         if !scanRunning {
             if let w = wirelessDevice {
                 scanPhase = "已连上 \(w.serial)"
@@ -410,6 +437,7 @@ final class AppModel: ObservableObject {
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
+        if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
             hint = "手机可能已息屏，点亮屏幕后重试"
             return
@@ -664,9 +692,33 @@ final class AppModel: ObservableObject {
     /// 自测用：伪造「扫到端口但连不上」的状态，验证息屏提示
     func simulateAsleep() {
         devices = []
-        discovered = [DiscoveredDevice(ip: "192.168.1.34", port: 5555, serial: "", brand: "",
+        let ip = record?.ip ?? "192.168.1.12"
+        discovered = [DiscoveredDevice(ip: ip, port: record?.port ?? 5555, serial: "", brand: "",
                                        model: "", android: "", state: "端口未开")]
         finalizeScan(force: true)
+    }
+
+    /// 自测用：一次跑完「息屏态 → 恢复连接」，把前后状态打出来
+    func simulateAsleepThenRecover() {
+        simulateAsleep()
+        let beforeHint = hint
+        let beforeRow = discovered.first.map { "\($0.state)" } ?? "-"
+        let ip = record?.ip ?? "192.168.1.12"
+        let dev = Device(serial: "\(ip):5555", state: "device", model: "ABR_AL00", isUSB: false)
+        devices = [dev]
+        refreshDiscoveredStates(devices)
+        updateHint()
+        let afterRow = discovered.first.map { "\($0.state)" } ?? "-"
+        append("🧪 自测 提示：\(beforeHint) → \(hint)")
+        append("🧪 自测 探测行：\(beforeRow) → \(afterRow)｜探测行文案：\(scanPhase)")
+    }
+
+    /// 自测用：伪造设备重新上线，验证提示与探测行是否同步
+    func simulateRecover() {
+        let dev = Device(serial: "192.168.1.12:5555", state: "device", model: "ABR_AL00", isUSB: false)
+        devices = [dev]
+        refreshDiscoveredStates(devices)
+        updateHint()
     }
 
     /// 一键恢复成刚安装的状态：IP 记录 / 机型缓存 / 画质设置 / 日志 全部清空
