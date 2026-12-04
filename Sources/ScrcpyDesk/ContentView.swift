@@ -101,48 +101,66 @@ struct PillButtonStyle: ButtonStyle {
     var kind: Kind = .normal
     var compact = false
 
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 5 : 7)
-            .background(
-                LinearGradient(colors: bgColors(pressed: configuration.isPressed),
-                               startPoint: .top, endPoint: .bottom)
-            )
-            .foregroundStyle(fg)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(border, lineWidth: 1)
-            )
-            .opacity(!isEnabled ? 0.38 : (configuration.isPressed ? 0.8 : 1))
-            .saturation(isEnabled ? 1 : 0)          // 禁用时顺带去掉颜色，一眼看出不可点
-            .allowsHitTesting(isEnabled)
+        PillBody(configuration: configuration, kind: kind, compact: compact)
     }
 
-    private func bgColors(pressed: Bool) -> [Color] {
-        switch kind {
-        case .primary, .normal:
-            return [Color.white.opacity(pressed ? 0.80 : 0.94),
-                    Color.white.opacity(pressed ? 0.66 : 0.86)]
-        case .danger:
-            return [Color.white.opacity(pressed ? 0.80 : 0.94),
-                    Color.white.opacity(pressed ? 0.66 : 0.86)]
+    /// 单独抽成 View，是为了能持有 @State：按钮样式结构体自己不能存状态，
+    /// 而 hover 缩放需要状态
+    private struct PillBody: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: Kind
+        let compact: Bool
+
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
+                .padding(.horizontal, compact ? 9 : 12)
+                .padding(.vertical, compact ? 5 : 7)
+                .background(
+                    LinearGradient(colors: bgColors(pressed: configuration.isPressed),
+                                   startPoint: .top, endPoint: .bottom)
+                )
+                .foregroundStyle(fg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(border, lineWidth: 1)
+                )
+                .saturation(isEnabled ? 1 : 0)
+                // hover：整体外扩约 1px 再弹回（spring 过冲）
+                .scaleEffect(hovering && isEnabled ? 1.05 : 1)
+                .animation(.spring(response: 0.26, dampingFraction: 0.5), value: hovering)
+                .onHover { inside in hovering = inside }
+                .allowsHitTesting(isEnabled)
         }
-    }
-    private var fg: Color {
-        switch kind {
-        case .primary, .normal: return Color.black.opacity(0.86)
-        case .danger:  return Theme.bad
+
+        private func bgColors(pressed: Bool) -> [Color] {
+            if !isEnabled {
+                return [Color.white.opacity(0.26), Color.white.opacity(0.18)]   // 禁用：淡灰底
+            }
+            switch kind {
+            case .primary, .normal, .danger:
+                return [Color.white.opacity(pressed ? 0.80 : 0.94),
+                        Color.white.opacity(pressed ? 0.66 : 0.86)]
+            }
         }
-    }
-    private var border: Color {
-        switch kind {
-        case .primary, .normal: return Color.black.opacity(0.06)
-        case .danger:  return Theme.bad.opacity(0.22)
+        private var fg: Color {
+            if !isEnabled { return Color.primary.opacity(0.32) }                // 禁用：字也变灰
+            switch kind {
+            case .primary, .normal: return Color.black.opacity(0.86)
+            case .danger:  return Theme.bad
+            }
+        }
+        private var border: Color {
+            if !isEnabled { return Color.black.opacity(0.04) }
+            switch kind {
+            case .primary, .normal: return Color.black.opacity(0.06)
+            case .danger:  return Theme.bad.opacity(0.22)
+            }
         }
     }
 }
