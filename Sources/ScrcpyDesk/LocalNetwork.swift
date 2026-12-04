@@ -38,7 +38,12 @@ enum LocalNetwork {
         return set
     }
 
-    /// 测试开关：在虚拟机里跑（客户机网卡本身就是虚拟网卡）时，用 --allow-virtual-nic 临时放行
+    /// 测试开关：`--allow-virtual-nic` 只给"在虚拟机里验证"用。
+    ///
+    /// 为什么需要它：客户机自己的网卡就是虚拟网卡（virtio），不放行的话虚拟机里永远扫不到设备。
+    /// 为什么正式版绝不放行：虚拟网卡上不可能有值得投屏的真机，排除它是产品原则；
+    /// 开发者手头没有真实 Windows 机器，只能用虚拟机测，这只是权宜手段。
+    /// 正式构建不得携带该参数。
     static var allowVirtualNIC: Bool {
         ProcessInfo.processInfo.arguments.contains("--allow-virtual-nic")
     }
