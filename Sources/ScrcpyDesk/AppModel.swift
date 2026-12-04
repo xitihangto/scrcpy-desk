@@ -385,6 +385,42 @@ final class AppModel: ObservableObject {
         return out
     }
 
+    /// 同一台设备（按 SN 归并）可能同时有 USB 与无线两条连接，界面上只显示一行
+    struct MergedDevice: Identifiable {
+        let key: String
+        let wireless: Device?
+        let usb: Device?
+        let other: Device?
+        var id: String { key }
+        var primary: Device { wireless ?? usb ?? other! }
+        var hasBoth: Bool { wireless != nil && usb != nil }
+    }
+
+    private func deviceKey(_ d: Device) -> String {
+        if let k = knownInfo(for: d.serial), !k.serial.isEmpty { return k.serial }
+        return d.serial
+    }
+
+    /// 把 USB / 无线按设备号合并，顺序按首次出现
+    var mergedDevices: [MergedDevice] {
+        var order: [String] = []
+        var groups: [String: [Device]] = [:]
+        for d in devices {
+            let k = deviceKey(d)
+            if groups[k] == nil { order.append(k) }
+            groups[k, default: []].append(d)
+        }
+        return order.map { k in
+            let g = groups[k] ?? []
+            return MergedDevice(
+                key: k,
+                wireless: g.first { !$0.isUSB && $0.online },
+                usb: g.first { $0.isUSB && $0.online },
+                other: g.first { !$0.online }
+            )
+        }
+    }
+
     var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
     var wirelessDevices: [Device] { devices.filter { !$0.isUSB && $0.online } }
     var wirelessDevice: Device? { wirelessDevices.first }

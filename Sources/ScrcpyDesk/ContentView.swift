@@ -928,9 +928,9 @@ struct ContentView: View {
             if model.devices.isEmpty {
                 InfoRow(icon: "iphone.slash", tint: Theme.bad, title: "未检测到设备", value: "")
             } else {
-                ForEach(Array(model.devices.enumerated()), id: \.element.id) { idx, d in
+                ForEach(Array(model.mergedDevices.enumerated()), id: \.element.id) { idx, m in
                     if idx > 0 { RowDivider() }
-                    deviceRow(d)
+                    mergedRow(m)
                 }
             }
             // 记录里的地址和在线设备不一致时才提示，避免重复展示同一个 IP
@@ -941,11 +941,13 @@ struct ContentView: View {
         }
     }
 
-    private func deviceRow(_ d: Device) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: d.isUSB ? "cable.connector" : "wifi")
+    /// 同一台设备同时有 USB 与无线时，只显示一行，右侧标出两条连接
+    private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
+        let d = m.primary
+        return HStack(spacing: 8) {
+            Image(systemName: m.wireless != nil ? "wifi" : (m.usb != nil ? "cable.connector" : "iphone.slash"))
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(d.isUSB ? Theme.amber : Theme.accent)
+                .foregroundStyle(m.wireless != nil ? Theme.accent : (m.usb != nil ? Theme.amber : Theme.bad))
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.displayName(for: d))
@@ -960,16 +962,24 @@ struct ContentView: View {
                 }
             }
             Spacer(minLength: 6)
-            Text(verbatim: d.serial)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Chip(text: d.online ? "在线" : d.state,
-                 tint: d.online ? Theme.ok : Theme.bad, filled: false)
-            if model.wirelessDevices.count > 1 && !d.isUSB && d.online {
-                let picked = model.activeSerial == d.serial
-                Button(picked ? "已选" : "选用") { model.choose(d.serial) }
+            if let w = m.wireless {
+                Text(verbatim: w.serial)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            if m.usb != nil {
+                Chip(text: "USB", tint: Theme.amber, filled: false)
+            }
+            if m.wireless == nil && m.usb == nil {
+                Chip(text: d.state, tint: Theme.bad, filled: false)
+            } else {
+                Chip(text: "在线", tint: Theme.ok, filled: false)
+            }
+            if model.wirelessDevices.count > 1 && m.wireless != nil {
+                let picked = model.activeSerial == m.wireless?.serial
+                Button(picked ? "已选" : "选用") { model.choose(m.wireless!.serial) }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .disabled(picked)
             }
@@ -977,6 +987,7 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
+
 
     private func recordRow(_ rec: DeviceRecord) -> some View {
         HStack(spacing: 6) {
