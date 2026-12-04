@@ -538,13 +538,42 @@ final class AppModel: ObservableObject {
     /// 一次 shell 拿全：品牌 / 型号 / 安卓版本 / 序列号
     private func fetchMeta(serial: String) -> (brand: String, model: String, android: String,
                                                sn: String, market: String) {
+        // 市场名：各品牌属性名不同，按「谁最可能是正经市场名」排序逐条试，取第一个非空
+        // 小米/澎湃 OS 官方推荐 ro.product.marketname；华为系在 ro.config.marketing_name；
+        // vivo / OPPO / 一加各有自己的键（参考 fastfetch 的实现）
         let cmd = "getprop ro.product.brand; getprop ro.product.model; getprop ro.build.version.release; "
-                + "getprop ro.serialno; getprop ro.config.marketing_name"
+                + "getprop ro.serialno; "
+                + "getprop ro.product.marketname; "
+                + "getprop ro.config.marketing_name; "
+                + "getprop ro.vivo.market.name; "
+                + "getprop ro.oppo.market.name; "
+                + "getprop ro.vendor.oplus.market.enname; "
+                + "getprop ro.product.oppo_model; "
+                + "getprop ro.vendor.product.display; "
+                + "getprop ro.vendor.product.marketname; "
+                + "getprop ro.product.vendor.model"
         let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbDevices)
         let lines = r.output.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         func at(_ i: Int) -> String { i < lines.count ? lines[i] : "" }
-        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3), at(4))
+        let marketKeys = ["ro.product.marketname", "ro.config.marketing_name",
+                          "ro.vivo.market.name", "ro.oppo.market.name",
+                          "ro.vendor.oplus.market.enname", "ro.product.oppo_model",
+                          "ro.vendor.product.display", "ro.vendor.product.marketname",
+                          "ro.product.vendor.model"]
+        var market = ""
+        for (i, key) in marketKeys.enumerated() {
+            let v = at(4 + i)
+            let bad = ["unknown", "null", "0", "android"]
+            if !v.isEmpty && !bad.contains(v.lowercased()) {
+                market = v
+                if ProcessInfo.processInfo.arguments.contains("--measure") {
+                    append("🔤 市场名取自 \(key)：\(v)")
+                }
+                break
+            }
+        }
+        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3), market)
     }
 
     private func fetchProp(serial: String, key: String) -> String {
