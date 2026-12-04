@@ -2,24 +2,90 @@ import Foundation
 
 /// 本机局域网信息（用于扫描手机新 IP）
 enum LocalNetwork {
-    /// 拿本机主网卡 IPv4，比如 192.168.1.20
+    struct LanIface {
+        let name: String
+        let ip: String
+        let broadcast: Bool
+    }
+
+    /// 枚举真实的局域网 IPv4 网卡。
+    /// 虚拟网络一律排除：utun / Tailscale / WireGuard / OpenVPN 都是 IFF_POINTOPOINT，
+    /// 再叠加地址过滤（169.254 链路本地、100.64/10 CGNAT）。
+    static func lanIPv4s() -> [LanIface] {
+        var out: [LanIface] = []
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let p = cursor {
+            let ifa = p.pointee
+            defer { cursor = ifa.ifa_next }
+            guard let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(bitPattern: ifa.ifa_flags)
+            if flags & IFF_LOOPBACK != 0 { continue }
+            if flags & IFF_POINTOPOINT != 0 { continue }      // VPN / Tailscale / ppp
+            if flags & IFF_UP == 0 { continue }
+
+            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            let ip = String(cString: buf)
+            guard isLanAddress(ip) else { continue }
+            out.append(LanIface(name: String(cString: ifa.ifa_name),
+                                ip: ip,
+                                broadcast: flags & IFF_BROADCAST != 0))
+        }
+
+        // 有线/无线网卡优先，且优先带广播能力的（真实二层网络）
+        return out.sorted { a, b in
+            if a.broadcast != b.broadcast { return a.broadcast }
+            let ae = a.name.hasPrefix("en"), be = b.name.hasPrefix("en")
+            if ae != be { return ae }
+            return a.name < b.name
+        }
+    }
+
+    /// 被排除掉的点对点网卡（VPN / Tailscale），仅用于日志
+    static func skippedVirtualInterfaces() -> [String] {
+        var names: [String] = []
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let p = cursor {
+            let ifa = p.pointee
+            defer { cursor = ifa.ifa_next }
+            guard let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(bitPattern: ifa.ifa_flags)
+            guard flags & IFF_POINTOPOINT != 0, flags & IFF_UP != 0 else { continue }
+            names.append(String(cString: ifa.ifa_name))
+        }
+        return Array(Set(names)).sorted()
+    }
+
+    /// 主网卡 IPv4（USB 探测、网段比较用）。绝不返回虚拟网卡地址。
     static func primaryIPv4() -> String? {
-        let candidates = ["en0", "en1", "en2", "en3"]
-        for iface in candidates {
-            let r = Shell.run("/usr/sbin/ipconfig", ["getifaddr", iface], timeout: 3)
-            let ip = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if r.ok, !ip.isEmpty, isPrivate(ip) { return ip }
+        lanIPv4s().first?.ip
+    }
+
+    /// 扫描目标：上次记录的 /24 最优先，然后是各真实局域网网卡；最多 3 块
+    static func scanPrefixes(recordIP: String?) -> [(prefix: String, label: String, bind: String)] {
+        // 关键：只扫真实网卡所在的网段。记录里的 IP 只用来「排序」，
+        // 绝不因为记录写着 192.168.5.x 就去扫一个我们根本不在的网段
+        // （那种流量会被 VPN 接走，探测全变"端口开着"，还会拖死 adb）。
+        var items: [(prefix: String, label: String, bind: String)] = []
+        for iface in lanIPv4s() {
+            guard let p = subnetPrefix(of: iface.ip) else { continue }
+            if items.contains(where: { $0.prefix == p }) { continue }
+            items.append((p, "\(iface.name) \(p).0/24", iface.ip))
         }
-        // 兜底：看默认路由走哪个网卡
-        let r = Shell.run("/sbin/route", ["-n", "get", "default"], timeout: 3)
-        for line in r.output.split(separator: "\n") where line.contains("interface:") {
-            let iface = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) ?? ""
-            guard !iface.isEmpty else { continue }
-            let r2 = Shell.run("/usr/sbin/ipconfig", ["getifaddr", iface], timeout: 3)
-            let ip = r2.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if r2.ok, !ip.isEmpty, isPrivate(ip) { return ip }
+        guard let rec = recordIP, let rp = subnetPrefix(of: rec) else { return items }
+        if let idx = items.firstIndex(where: { $0.prefix == rp }) {
+            let hit = items.remove(at: idx)
+            items.insert((hit.prefix, "记录 \(hit.prefix).0/24（\(hit.label)）", hit.bind), at: 0)
         }
-        return nil
+        return Array(items.prefix(3))
     }
 
     /// 192.168.1.20 -> 192.168.1
@@ -29,13 +95,21 @@ enum LocalNetwork {
         return parts.dropLast().joined(separator: ".")
     }
 
-    private static func isPrivate(_ ip: String) -> Bool {
-        ip.hasPrefix("192.168.") || ip.hasPrefix("10.") ||
-        (ip.hasPrefix("172.") && (16...31).contains(Int(ip.split(separator: ".")[1]) ?? 0))
+    /// 值得投屏/扫描的局域网地址；排除 169.254 链路本地与 100.64/10（CGNAT / Tailscale）
+    static func isLanAddress(_ ip: String) -> Bool {
+        if ip.hasPrefix("169.254.") { return false }
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        if parts[0] == 100 && (64...127).contains(parts[1]) { return false }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 10 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        return false
     }
 
     /// TCP 端口探测：直接用 socket + 非阻塞 connect + poll，比起 nc 进程快一个数量级
-    static func portOpen(_ host: String, _ port: Int, timeoutMS: Int32 = 400) -> Bool {
+    static func portOpen(_ host: String, _ port: Int, timeoutMS: Int32 = 400,
+                         bindTo localAddress: String? = nil) -> Bool {
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = UInt16(port).bigEndian
@@ -44,6 +118,21 @@ enum LocalNetwork {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
+
+        // 绑定到指定网卡的源地址：否则 VPN 可能把这些网段的流量接走，
+        // 出现"整段端口都开着"的假象
+        if let src = localAddress, !src.isEmpty {
+            var local = sockaddr_in()
+            local.sin_family = sa_family_t(AF_INET)
+            local.sin_port = 0
+            if inet_pton(AF_INET, src, &local.sin_addr) == 1 {
+                _ = withUnsafePointer(to: &local) { p -> Int32 in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+        }
 
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
 

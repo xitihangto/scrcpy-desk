@@ -563,6 +563,11 @@ final class AppModel: ObservableObject {
         adbQueue.async { [weak self] in
             guard let self else { return }
             let addr = "\(ip):\(port)"
+            guard LocalNetwork.isLanAddress(ip) else {
+                self.append("\(addr) 不是局域网地址，跳过（虚拟网络不参与投屏）")
+                self.main { completion(false, "") }
+                return
+            }
             guard LocalNetwork.portOpen(ip, port) else {
                 self.append("\(addr) 端口不通，跳过")
                 self.main { completion(false, "") }
@@ -715,22 +720,31 @@ final class AppModel: ObservableObject {
             return
         }
         guard ready, !scanRunning else { return }
-        guard let myIP = LocalNetwork.primaryIPv4(),
-              let base = LocalNetwork.subnetPrefix(of: myIP) else {
-            hint = "拿不到本机网段，无法探测；可插线用「USB 插线探测」"
-            append("❌ 无法确定本机 IPv4")
+        let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
+        guard !prefixes.isEmpty else {
+            hint = "只找到虚拟网卡（VPN / Tailscale），没有可用的局域网；请连上 Wi-Fi"
+            append("❌ 没有可扫描的真实局域网网卡（虚拟网卡已全部忽略）")
             return
         }
         let port = record?.port ?? 5555
-        let hosts = (1...254).map { "\(base).\($0)" }.filter { $0 != myIP }
+        let myIPs = Set(LocalNetwork.lanIPv4s().map { $0.ip })
+        let hosts = prefixes
+            .flatMap { p in (1...254).map { host in (host: "\(p.prefix).\(host)", bind: p.bind) } }
+            .filter { !myIPs.contains($0.host) }
 
         scanRunning = true
         scanScanned = 0
         scanTotal = hosts.count
         discovered = []
-        scanPhase = "扫描 \(base).1-254 的 \(port) …"
+        let prefixText = prefixes.map { $0.prefix }.joined(separator: " / ")
+        scanPhase = "扫描 \(prefixText).1-254 的 \(port) …"
         busy = true
-        append(reason ?? "开始探测局域网 \(base).0/24 的 \(port) 端口")
+        append(reason ?? "开始探测局域网 \(port) 端口")
+        append("🌐 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
+        let skipped = LocalNetwork.skippedVirtualInterfaces()
+        if !skipped.isEmpty {
+            append("🚫 已忽略虚拟网卡：\(skipped.joined(separator: "、"))")
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -763,19 +777,24 @@ final class AppModel: ObservableObject {
                     self.append("探测结束：0 台")
                     return
                 }
-                self.append("发现 \(found.count) 个候选，开始识别机型…")
-                self.scanPhase = "识别 \(found.count) 台设备…"
+                let capped = Array(found.prefix(5))
+                if found.count > capped.count {
+                    self.append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
+                } else {
+                    self.append("发现 \(found.count) 个候选，开始识别机型…")
+                }
+                self.scanPhase = "识别 \(capped.count) 台设备…"
                 self.discovered = found.map {
                     DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
                                      android: "", state: "待验证")
                 }
-                self.identifyAll(found, port: port)
+                self.identifyAll(capped, port: port)
             }
         }
     }
 
     /// 并发探测一整段地址，返回 5555 有响应的 IP（阻塞调用，需在后台队列使用）
-    private func probeAll(_ hosts: [String], port: Int, timeout: Int32,
+    private func probeAll(_ hosts: [(host: String, bind: String)], port: Int, timeout: Int32,
                           onProgress: @escaping (Int) -> Void) -> [String] {
         let lock = NSLock()
         var done = 0
@@ -786,11 +805,11 @@ final class AppModel: ObservableObject {
         for host in hosts {
             group.enter()
             queue.async {
-                let ok = LocalNetwork.portOpen(host, port, timeoutMS: timeout)
+                let ok = LocalNetwork.portOpen(host.host, port, timeoutMS: timeout, bindTo: host.bind)
                 lock.lock()
                 done += 1
                 let progress = done
-                if ok { hits.append(host) }
+                if ok { hits.append(host.host) }
                 let snapshot = hits.sorted()
                 lock.unlock()
                 if progress % 8 == 0 || ok {
@@ -833,7 +852,7 @@ final class AppModel: ObservableObject {
                                  android: "", state: "连不上")
         let addr = "\(ip):\(port)"
         guard LocalNetwork.portOpen(ip, port) else { d.state = "端口未开"; return d }
-        _ = connectWithRetry(addr)
+        _ = Shell.run(adbBin, ["connect", addr], timeout: 3)      // 扫描阶段不复用重试，避免拖时间
         let list = Self.adbDevices(adbBin)
         guard let dev = list.first(where: { $0.serial == addr }) else { return d }
         switch dev.state {
