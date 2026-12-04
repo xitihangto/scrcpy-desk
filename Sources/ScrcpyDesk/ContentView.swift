@@ -957,24 +957,12 @@ struct ContentView: View {
     }
 
     private var toolbar: some View {
-        ZStack {
-            // 标题在整行里水平 + 垂直居中
-            HStack(spacing: 8) {
-                Text("控制台").font(.system(size: 13, weight: .bold))
-                if model.running { Chip(text: "投屏中", tint: Theme.accent) }
-            }
-            // 刷新按钮贴右，不参与标题居中
-            HStack {
-                Spacer()
-                Button {
-                    model.refresh()
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(model.busy)
-            }
+        // 只有标题：刷新按钮已移除（状态本来就每 2 秒自动轮询，手动刷新是多余的入口）
+        HStack(spacing: 8) {
+            Text("控制台").font(.system(size: 13, weight: .bold))
+            if model.running { Chip(text: "投屏中", tint: Theme.accent) }
         }
+        .frame(maxWidth: .infinity)
         .frame(height: 44)
         .padding(.horizontal, 16)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)

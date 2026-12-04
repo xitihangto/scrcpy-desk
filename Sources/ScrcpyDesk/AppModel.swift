@@ -99,7 +99,7 @@ final class AppModel: ObservableObject {
     @Published var running = false
     @Published var hint = "初始化中…"
     @Published var version = "?"
-    /// 首次自动扫描是否已结束（结束就显示"就绪 · 可投屏"，不管有没有扫到设备）
+    /// 首次自动扫描是否已结束（结束就显示"已就绪 · 可投屏"，不管有没有扫到设备）
     @Published var booted = false
     @Published var ready = false
 
@@ -552,13 +552,13 @@ final class AppModel: ObservableObject {
         } else if wirelessDevice != nil, usbDevice != nil {
             hint = "无线已连通，可以拔线了"
         } else if wirelessDevice != nil {
-            hint = "就绪 · 可投屏"      // 已连接不再单独说，避免和卡片上的「无线已连接」重复
+            hint = "已就绪 · 可投屏"      // 已连接不再单独说，避免和卡片上的「无线已连接」重复
         } else if usbDevice != nil {
             hint = "检测到 USB 设备，正在准备切无线"
         } else if offlineDevice != nil {
             hint = "设备离线，点「连接」重连"
         } else {
-            hint = "就绪 · 可投屏"          // 扫到没扫到都这么说，避免和各处"已连接"重复
+            hint = "已就绪 · 可投屏"          // 扫到没扫到都这么说，避免和各处"已连接"重复
         }
         busy = false
     }
