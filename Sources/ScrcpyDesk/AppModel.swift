@@ -1227,9 +1227,13 @@ final class AppModel: ObservableObject {
         if let data = try? enc.encode(rec) { try? data.write(to: Paths.deviceFile) }
     }
 
+    /// 界面上可选的码率；旧版本存过 100M 之类的值要收敛回来，否则分段控件对不上
+    static let bitrateOptions = ["20M", "16M", "12M", "8M", "4M"]
+
     private func loadPrefs() {
         guard let data = try? Data(contentsOf: Paths.settingsFile),
-              let p = try? JSONDecoder().decode(Prefs.self, from: data) else { return }
+              var p = try? JSONDecoder().decode(Prefs.self, from: data) else { return }
+        if !Self.bitrateOptions.contains(p.bitrate) { p.bitrate = "20M" }
         prefs = p
     }
 

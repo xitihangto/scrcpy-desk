@@ -443,7 +443,7 @@ struct ContentView: View {
 
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
-    private let rates = ["100M", "16M", "12M", "8M", "4M"]
+    private let rates = AppModel.bitrateOptions       // 投屏 20M 足够，再高没意义
     private let fpsLabels = ["不限", "60", "30"]
     private let fpsValues = ["0", "60", "30"]
 
