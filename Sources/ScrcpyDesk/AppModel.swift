@@ -784,7 +784,8 @@ final class AppModel: ObservableObject {
                     self.append("发现 \(found.count) 个候选，开始识别机型…")
                 }
                 self.scanPhase = "识别 \(capped.count) 台设备…"
-                self.discovered = found.map {
+                // 列表只展示要识别的那几台，避免异常情况下界面上刷出几百行
+                self.discovered = capped.map {
                     DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
                                      android: "", state: "待验证")
                 }
