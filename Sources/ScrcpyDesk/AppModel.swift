@@ -243,6 +243,16 @@ final class AppModel: ObservableObject {
             discovered[idx] = fixed
             append("🧩 探测行已同步：\(row.addr) → 已识别")
         }
+
+        // 已经有设备在线时，把那些「连不上 / 端口未开 / 待验证」的死行清掉，
+        // 否则界面上会出现「已连上 192.168.1.12」同时列着「192.168.1.34 端口不通」的矛盾
+        let online = Set(list.filter { $0.online }.map { $0.serial })
+        guard !online.isEmpty else { return }
+        let before = discovered.count
+        discovered.removeAll { $0.state != "device" && !online.contains($0.addr) }
+        if discovered.count != before {
+            append("🧹 清掉 \(before - discovered.count) 条已失效的探测记录")
+        }
     }
 
     /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
@@ -704,6 +714,10 @@ final class AppModel: ObservableObject {
         let beforeHint = hint
         let beforeRow = discovered.first.map { "\($0.state)" } ?? "-"
         let ip = record?.ip ?? "192.168.1.12"
+        if !discovered.contains(where: { $0.addr == "192.168.1.34:5555" }) {
+            discovered.append(DiscoveredDevice(ip: "192.168.1.34", port: 5555, serial: "", brand: "",
+                                               model: "", android: "", state: "端口未开"))
+        }
         let dev = Device(serial: "\(ip):5555", state: "device", model: "ABR_AL00", isUSB: false)
         devices = [dev]
         refreshDiscoveredStates(devices)
@@ -711,6 +725,7 @@ final class AppModel: ObservableObject {
         let afterRow = discovered.first.map { "\($0.state)" } ?? "-"
         append("🧪 自测 提示：\(beforeHint) → \(hint)")
         append("🧪 自测 探测行：\(beforeRow) → \(afterRow)｜探测行文案：\(scanPhase)")
+        append("🧪 自测 探测列表剩余：\(discovered.map { "\($0.addr)[\($0.state)]" }.joined(separator: ", "))")
     }
 
     /// 自测用：伪造设备重新上线，验证提示与探测行是否同步
