@@ -59,6 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 首次启动给一个 4:3 的初始窗口（之后用户自己调过尺寸就不再干预）
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 隐藏标题栏文字（红绿灯右边那个），Dock 里的名字来自 Info.plist，不受影响
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            for win in NSApp.windows where win.canBecomeMain {
+                win.titleVisibility = .hidden
+            }
+        }
         let key = "didSetInitialWindow"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)

@@ -544,9 +544,20 @@ struct ContentView: View {
     private var brand: some View {
         HStack(spacing: 9) {
             brandIcon
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Scrcpy Desk").font(.system(size: 13, weight: .bold))
-                Text("无线投屏").font(.system(size: 10)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("Scrcpy Desk")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .fixedSize()
+                Text("无线投屏")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .tracking(0.4)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.black)
+                    )
             }
             Spacer()
         }
