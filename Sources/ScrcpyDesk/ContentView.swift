@@ -34,7 +34,7 @@ enum Theme {
 struct GlassPanel<Content: View>: View {
     var tint: Color = .clear
     var tint2: Color? = nil          // 第二停靠色（双色渐变）
-    var radius: CGFloat = 13.5
+    var radius: CGFloat = 12.5
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -802,14 +802,14 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: 12.5, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [Theme.pinkDeep, Theme.pinkBright],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: 12.5, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [Color.white.opacity(0.66), Theme.pinkDeep.opacity(0.20)],
