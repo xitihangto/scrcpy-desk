@@ -191,28 +191,36 @@ struct LaunchButtonStyle: ButtonStyle {
         let configuration: ButtonStyleConfiguration
         let enabled: Bool
 
+        @State private var hovering = false
+
         var body: some View {
             configuration.label
-            .font(.system(size: 13.5, weight: .bold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .background(
-                LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.80)],
-                               startPoint: .top, endPoint: .bottom)
-            )
-            .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
-                                       startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1
-                    )
-            )
-                .shadow(color: Theme.accent.opacity(enabled ? 0.30 : 0), radius: 12, y: 4)
+                .font(.system(size: 13.5, weight: .bold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(
+                    ZStack {
+                        LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.80)],
+                                       startPoint: .top, endPoint: .bottom)
+                        // 悬停：整体略微提亮（不做缩放，按钮太大，缩放 1px 反而突兀）
+                        Color.white.opacity(hovering && enabled ? 0.10 : 0)
+                    }
+                )
+                .foregroundStyle(Color.white.opacity(hovering && enabled ? 1.0 : 0.95))
+                .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
+                                           startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: Theme.accent.opacity(enabled ? (hovering ? 0.38 : 0.30) : 0),
+                        radius: hovering ? 14 : 12, y: 4)
                 .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
-                .hoverPop()
+                .animation(.easeOut(duration: 0.14), value: hovering)
+                .onHover { inside in hovering = inside }
         }
     }
 }
