@@ -15,8 +15,40 @@ enum LocalNetwork {
     private static let virtualPrefixes = ["vmenet", "vmnet", "bridge", "tap", "tun", "gif",
                                           "stf", "p2p", "ap", "awdl", "llw", "anpi", "utun"]
 
+    /// 常见虚拟化产品的默认网段：即使网卡名字认不出来，也把这些 /24 拒掉
+    /// （UTM/QEMU 用户态、VirtualBox host-only、Docker bridge、QEMU 默认）
+    private static let virtualSubnets: Set<String> = [
+        "192.168.64", "192.168.56", "192.168.99", "10.0.2", "172.17", "172.18"
+    ]
+
     static func isVirtualInterface(_ name: String) -> Bool {
         virtualPrefixes.contains { name.hasPrefix($0) }
+    }
+
+    /// 真实硬件网口的白名单（只算这份名单里的接口）
+    /// 用 networksetup -listallhardwareports 枚举，虚拟网卡不会被列进去
+    private static var hardwarePortCache: Set<String>? = nil
+
+    static func hardwarePorts() -> Set<String> {
+        if let cache = hardwarePortCache { return cache }
+        let r = Shell.run("/usr/sbin/networksetup", ["-listallhardwareports"], timeout: 3)
+        var set = Set<String>()
+        for line in r.output.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("Device:") else { continue }
+            let name = t.dropFirst("Device:".count).trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { set.insert(name) }
+        }
+        hardwarePortCache = set
+        return set
+    }
+
+    /// 允许扫描的接口：硬件白名单 ∩ 非虚拟前缀
+    static func isScannableInterface(_ name: String) -> Bool {
+        if isVirtualInterface(name) { return false }
+        let hw = hardwarePorts()
+        if hw.isEmpty { return name.hasPrefix("en") }   // 命令失败时的兜底
+        return hw.contains(name)
     }
 
     static func lanIPv4s() -> [LanIface] {
@@ -40,7 +72,9 @@ enum LocalNetwork {
             guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
             let ip = String(cString: buf)
             guard isLanAddress(ip) else { continue }
-            if isVirtualInterface(String(cString: ifa.ifa_name)) { continue }   // 虚拟机 / 隧道 / 桥接
+            let ifName = String(cString: ifa.ifa_name)
+            guard isScannableInterface(ifName) else { continue }        // 只认硬件网口
+            if let prefix = subnetPrefix(of: ip), virtualSubnets.contains(prefix) { continue }
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,
                                 broadcast: flags & IFF_BROADCAST != 0))
