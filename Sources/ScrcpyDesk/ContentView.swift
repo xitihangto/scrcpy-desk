@@ -96,6 +96,26 @@ struct StatusDot: View {
     }
 }
 
+/// 鼠标悬停时整体外扩 1px 再弹回（按实际宽度换算缩放比例，不同尺寸按钮观感一致）
+struct HoverPop: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    @State private var width: CGFloat = 120
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .scaleEffect(hovering && isEnabled ? 1 + 2 / max(width, 1) : 1)
+            .animation(.spring(response: 0.26, dampingFraction: 0.5), value: hovering)
+            .onHover { inside in hovering = inside }
+    }
+}
+
+extension View {
+    /// 悬停 1px 外扩（弹回带过冲）
+    func hoverPop() -> some View { modifier(HoverPop()) }
+}
+
 struct PillButtonStyle: ButtonStyle {
     enum Kind { case primary, normal, danger }
     var kind: Kind = .normal
@@ -113,7 +133,6 @@ struct PillButtonStyle: ButtonStyle {
         let compact: Bool
 
         @Environment(\.isEnabled) private var isEnabled
-        @State private var hovering = false
 
         var body: some View {
             configuration.label
@@ -131,10 +150,7 @@ struct PillButtonStyle: ButtonStyle {
                         .strokeBorder(border, lineWidth: 1)
                 )
                 .saturation(isEnabled ? 1 : 0)
-                // hover：整体外扩约 1px 再弹回（spring 过冲）
-                .scaleEffect(hovering && isEnabled ? 1.05 : 1)
-                .animation(.spring(response: 0.26, dampingFraction: 0.5), value: hovering)
-                .onHover { inside in hovering = inside }
+                .hoverPop()                       // 悬停外扩 1px
                 .allowsHitTesting(isEnabled)
         }
 
@@ -168,7 +184,15 @@ struct PillButtonStyle: ButtonStyle {
 struct LaunchButtonStyle: ButtonStyle {
     var enabled: Bool = true
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        LaunchBody(configuration: configuration, enabled: enabled)
+    }
+
+    private struct LaunchBody: View {
+        let configuration: ButtonStyleConfiguration
+        let enabled: Bool
+
+        var body: some View {
+            configuration.label
             .font(.system(size: 13.5, weight: .bold))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
@@ -186,8 +210,10 @@ struct LaunchButtonStyle: ButtonStyle {
                         lineWidth: 1
                     )
             )
-            .shadow(color: Theme.accent.opacity(enabled ? 0.30 : 0), radius: 12, y: 4)
-            .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
+                .shadow(color: Theme.accent.opacity(enabled ? 0.30 : 0), radius: 12, y: 4)
+                .opacity(configuration.isPressed ? 0.85 : (enabled ? 1 : 0.42))
+                .hoverPop()
+        }
     }
 }
 
@@ -813,6 +839,7 @@ struct ContentView: View {
                                        startPoint: .top, endPoint: .bottom)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .hoverPop()
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(Theme.plum.opacity(0.26), lineWidth: 0.8)
