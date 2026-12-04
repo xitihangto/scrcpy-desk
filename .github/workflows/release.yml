@@ -28,6 +28,10 @@ jobs:
           xcodebuild -version || true
           echo "arch: $(uname -m)"
 
+      # 用户 2026-12-04 定的规矩：发版前必须确认 README 没有过时/矛盾的说法
+      - name: README 一致性检查
+        run: ./scripts/check-readme.sh
+
       - name: 拉取 scrcpy 二进制（arm64 + x86_64）
         run: ./scripts/fetch-scrcpy.sh --arch both --download
 
