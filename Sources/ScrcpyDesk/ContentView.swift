@@ -11,9 +11,19 @@ enum Theme {
     static let violet = Color(red: 0.55, green: 0.47, blue: 0.94)
     static let violetDeep = Color(red: 0.42, green: 0.33, blue: 0.82)
     static let rose   = Color(red: 0.88, green: 0.36, blue: 0.44)
+    // ==== 左栏卡片配色：iOS 系统色（取自 ios-system-colors.html）====
+    static let teal       = Color(red: 0.102, green: 0.424, blue: 0.478)   // #1A6C7A
+    static let mintBright = Color(red: 0.263, green: 0.804, blue: 0.769)   // #43CDC4
+    static let purpleSys  = Color(red: 0.420, green: 0.184, blue: 0.537)   // #6B2F89
+    static let indigoSys  = Color(red: 0.396, green: 0.412, blue: 0.863)   // #6569DC
+    static let greenDeep  = Color(red: 0.110, green: 0.478, blue: 0.204)   // #1C7A34
+    static let greenBright = Color(red: 0.329, green: 0.804, blue: 0.420)  // #54CD6B
+    static let pinkDeep   = Color(red: 0.620, green: 0.094, blue: 0.192)   // #9E1831
+    static let pinkBright = Color(red: 1.000, green: 0.310, blue: 0.400)   // #FF4F66
+
     static let pink   = Color(red: 0.97, green: 0.58, blue: 0.80)   // 淡粉
-    static let plum   = Color(red: 0.70, green: 0.30, blue: 0.62)   // 粉紫（描边）
-    static let ink    = Color(red: 0.13, green: 0.12, blue: 0.15)   // 深灰近黑（关于卡文字）
+    static let plum   = Color.white.opacity(0.92)                    // 实色卡片上的次级描边色
+    static let ink    = Color.white                                  // 实色卡片上的主文字色
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
     static let bad    = Color(red: 0.87, green: 0.32, blue: 0.34)
@@ -23,6 +33,7 @@ enum Theme {
 /// 水晶玻璃面板：材质 + 淡色渐变 + 高光描边
 struct GlassPanel<Content: View>: View {
     var tint: Color = .clear
+    var tint2: Color? = nil          // 第二停靠色（双色渐变）
     var radius: CGFloat = 16
     @ViewBuilder var content: Content
 
@@ -32,25 +43,18 @@ struct GlassPanel<Content: View>: View {
             .background {
                 ZStack {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [tint.opacity(0.20), tint.opacity(0.04)],
+                                colors: [tint, tint2 ?? tint],
                                 startPoint: .topLeading, endPoint: .bottomTrailing
                             )
                         )
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
-                                startPoint: .top, endPoint: .bottom
-                            ),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
                 }
             }
-            .shadow(color: Color.black.opacity(0.07), radius: 12, y: 5)
+            .environment(\.colorScheme, .dark)          // 实色渐变底上用深色环境，.primary/.secondary 自动转白
+            .shadow(color: Color.black.opacity(0.09), radius: 5, y: 2)
     }
 }
 
@@ -117,28 +121,23 @@ struct PillButtonStyle: ButtonStyle {
 
     private func bgColors(pressed: Bool) -> [Color] {
         switch kind {
-        case .primary:
-            return [Theme.accent.opacity(pressed ? 0.98 : 1.0),
-                    Theme.accent.opacity(pressed ? 0.70 : 0.78)]
-        case .normal:
-            return [Color.white.opacity(pressed ? 0.64 : 0.50),
-                    Color.white.opacity(pressed ? 0.28 : 0.20)]
+        case .primary, .normal:
+            return [Color.white.opacity(pressed ? 0.80 : 0.94),
+                    Color.white.opacity(pressed ? 0.66 : 0.86)]
         case .danger:
-            return [Theme.bad.opacity(pressed ? 0.20 : 0.15),
-                    Theme.bad.opacity(pressed ? 0.11 : 0.07)]
+            return [Color.white.opacity(pressed ? 0.80 : 0.94),
+                    Color.white.opacity(pressed ? 0.66 : 0.86)]
         }
     }
     private var fg: Color {
         switch kind {
-        case .primary: return .white
-        case .normal:  return .primary
+        case .primary, .normal: return Color.black.opacity(0.86)
         case .danger:  return Theme.bad
         }
     }
     private var border: Color {
         switch kind {
-        case .primary: return .clear
-        case .normal:  return Color.primary.opacity(0.10)
+        case .primary, .normal: return Color.black.opacity(0.06)
         case .danger:  return Theme.bad.opacity(0.22)
         }
     }
@@ -379,7 +378,7 @@ struct SettingGroup<Content: View>: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .strokeBorder(Color.black.opacity(crisp ? 0.16 : 0.05),
-                                      lineWidth: crisp ? 0.8 : 0.5)
+                                      lineWidth: crisp ? 1.0 : 0.5)
                 )
                 .shadow(color: .black.opacity(crisp ? 0.05 : 0.05),
                         radius: crisp ? 1.5 : 8, y: crisp ? 0.5 : 3)
@@ -564,7 +563,7 @@ struct ContentView: View {
     }
 
     private var statusCard: some View {
-        GlassPanel(tint: model.wirelessDevice != nil ? Theme.accent : Theme.rose) {
+        GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 6) {
                     StatusDot(color: statusDot)
@@ -616,12 +615,12 @@ struct ContentView: View {
     }
 
     private var detectCard: some View {
-        GlassPanel(tint: Theme.mint) {
+        GlassPanel(tint: Theme.purpleSys, tint2: Theme.indigoSys) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "cable.connector")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.mint)
+                        .foregroundStyle(Color.white)
                     Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
                     if model.usbDevice != nil && model.wiredFallback {
@@ -673,12 +672,12 @@ struct ContentView: View {
     }
 
     private var qualityCard: some View {
-        GlassPanel(tint: Theme.amber) {
+        GlassPanel(tint: Theme.greenDeep, tint2: Theme.greenBright) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.amberDeep)
+                        .foregroundStyle(Color.white)
                     Text("当前画质")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -688,6 +687,7 @@ struct ContentView: View {
                     metricPill(sizeLabels[max(0, sizeValues.firstIndex(of: model.prefs.maxSize) ?? 0)])
                     metricPill(model.prefs.bitrate)
                     metricPill(model.prefs.codec == "h265" ? "H.265" : "H.264")
+                    metricPill(model.prefs.fps == "0" ? "不限帧率" : "\(model.prefs.fps)FPS")
                 }
                 Text("在右侧「画质与参数」里调整")
                     .font(.system(size: 10))
@@ -700,17 +700,17 @@ struct ContentView: View {
     private func metricPill(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .foregroundStyle(Theme.amberDeep)
+            .foregroundStyle(Color.black.opacity(0.82))
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
-                LinearGradient(colors: [Color.white.opacity(0.88), Color.white.opacity(0.52)],
+                LinearGradient(colors: [Color.white.opacity(0.96), Color.white.opacity(0.88)],
                                startPoint: .top, endPoint: .bottom)
             )
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Theme.amberDeep.opacity(0.20), lineWidth: 0.8)
+                    .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.8)
             )
     }
 
@@ -742,10 +742,10 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.ink.opacity(0.85))
+                    .foregroundStyle(Color.white)
                 Text("关于")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Color.white)
                 Spacer()
                 Text("v" + appVersion)
                     .font(.system(size: 9.5, design: .monospaced))
@@ -785,9 +785,9 @@ struct ContentView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
-                    .foregroundStyle(Theme.ink.opacity(0.92))
+                    .foregroundStyle(Color.black.opacity(0.85))
                     .background(
-                        LinearGradient(colors: [Color.white.opacity(0.94), Color.white.opacity(0.66)],
+                        LinearGradient(colors: [Color.white.opacity(0.96), Color.white.opacity(0.88)],
                                        startPoint: .top, endPoint: .bottom)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -803,18 +803,16 @@ struct ContentView: View {
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Theme.pink.opacity(0.42), Theme.violet.opacity(0.22)],
+                            colors: [Theme.pinkDeep, Theme.pinkBright],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.66), Theme.plum.opacity(0.16)],
+                            colors: [Color.white.opacity(0.66), Theme.pinkDeep.opacity(0.20)],
                             startPoint: .top, endPoint: .bottom
                         ),
                         lineWidth: 1
@@ -828,7 +826,7 @@ struct ContentView: View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(Theme.plum.opacity(0.70))
+                .foregroundStyle(Theme.pinkDeep.opacity(0.75))
             Text(text)
                 .font(.system(size: 9.5))
                 .foregroundStyle(Theme.ink.opacity(0.72))
@@ -926,7 +924,7 @@ struct ContentView: View {
     }
 
     private var deviceGroup: some View {
-        SettingGroup(title: "设备") {
+        SettingGroup(title: "设备", crisp: true) {
             if model.devices.isEmpty {
                 InfoRow(icon: "iphone.slash", tint: Theme.bad, title: "未检测到设备", value: "")
             } else {
@@ -1008,7 +1006,7 @@ struct ContentView: View {
     }
 
     private var scanGroup: some View {
-        SettingGroup(title: "局域网探测") {
+        SettingGroup(title: "局域网探测", crisp: true) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(scanDotColor)
@@ -1139,7 +1137,7 @@ struct ContentView: View {
     }
 
     private var qualityGroup: some View {
-        SettingGroup(title: "画质与参数") {
+        SettingGroup(title: "画质与参数", crisp: true) {
             pickerRow("分辨率", icon: "rectangle.expand.vertical") {
                 GlassSegmented(items: zip(sizeValues, sizeLabels).map { SegItem(id: $0.0, label: $0.1) },
                                selection: $model.prefs.maxSize)
