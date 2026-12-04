@@ -97,6 +97,8 @@ final class AppModel: ObservableObject {
     @Published var log: [String] = []
     @Published var busy = false
     @Published var running = false
+    private var stopRequested = false           // 是否由用户主动停止
+    private var lastRunSerial = ""              // 本次投屏用的地址，意外中断时用来重连
     @Published var hint = "初始化中…"
     @Published var version = "?"
     /// 首次自动扫描是否已结束（结束就显示"已就绪 · 可投屏"，不管有没有扫到设备）
@@ -187,6 +189,8 @@ final class AppModel: ObservableObject {
     private func pruneDeadDevices(_ list: [Device]) -> [Device] {
         // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
         let list = list.filter { !Self.isNoiseSerial($0.serial) }
+        // 投屏进行中绝不主动 disconnect：探测抖动一次就把传输砍了，正是"看着看着自己断"的来源之一
+        if running { return list }
         let port = record?.port ?? 5555
         let dead = list.filter { !$0.isUSB && $0.online }.compactMap { d -> String? in
             let ip = String(d.serial.split(separator: ":").first ?? "")
@@ -1192,6 +1196,8 @@ final class AppModel: ObservableObject {
         if prefs.stayAwake { args += ["--stay-awake"] }
         if prefs.turnScreenOff { args += ["-S"] }
 
+        stopRequested = false
+        lastRunSerial = targetDevice?.serial ?? ""
         append("$ scrcpy \(args.joined(separator: " "))")
         let proc = StreamingProcess()
         proc.onLine = { [weak self] line in
@@ -1216,6 +1222,7 @@ final class AppModel: ObservableObject {
             finishRun(code: 0)          // 进程其实已经没了，直接收尾
             return
         }
+        stopRequested = true
         proc.stop()
         append("正在停止投屏…")
 
@@ -1234,8 +1241,41 @@ final class AppModel: ObservableObject {
         guard running else { return }
         running = false
         busy = false
-        append("投屏结束（exit \(code)）")
-        updateHint()
+
+        // exit 2 = scrcpy 发现设备断开；0 = 正常关闭，130 = Ctrl+C
+        let unexpected = !stopRequested && code != 0
+        stopRequested = false
+        append(unexpected ? "⚠️ 投屏意外中断（exit \(code)）：设备或 Wi-Fi 掉线"
+                          : "投屏结束（exit \(code)）")
+
+        if unexpected, !lastRunSerial.isEmpty {
+            hint = "投屏中断（设备或 Wi-Fi 掉线），已尝试重连，可再点「启动投屏」"
+            reconnectAfterDrop(lastRunSerial)
+        } else {
+            updateHint()
+        }
+    }
+
+    /// 投屏意外中断后把 adb 拉回来，省得用户手动点
+    private func reconnectAfterDrop(_ serial: String) {
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            Thread.sleep(forTimeInterval: 1.0)          // 给设备一点恢复时间
+            let r = Shell.run(self.adbBin, ["connect", serial], timeout: Timeout.adbConnect)
+            let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.append("🔌 尝试重连 \(serial) → \(out)")
+            let ok = Self.adbDevices(self.adbBin).contains { $0.serial == serial && $0.online }
+            self.main {
+                if ok {
+                    self.append("✅ 已重新连上 \(serial)")
+                    self.updateHint()
+                } else {
+                    self.append("❌ 重连失败，手机可能已断网或锁屏")
+                    self.hint = "投屏中断，重连失败：确认手机解锁并连着同一 Wi-Fi"
+                }
+                self.refresh()
+            }
+        }
     }
 
     // MARK: 日志
