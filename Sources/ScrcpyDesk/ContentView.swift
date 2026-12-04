@@ -533,10 +533,6 @@ struct ContentView: View {
             .scaleEffect(brandIconHovering ? 1.16 : 1.0)
             .background(Color.white)                       // 纯白底，盖掉图标圆角外的透明区
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.38), lineWidth: 0.8)
-            )
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .onHover { inside in
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) {
