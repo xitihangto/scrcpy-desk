@@ -1032,7 +1032,8 @@ struct ContentView: View {
                 Text(model.scanPhase)
                     .font(.system(size: 11.5))
                     .lineLimit(1)
-                    .foregroundStyle(model.scanRunning || !model.discovered.isEmpty ? Color.primary : Color.secondary)
+                    .foregroundStyle((model.scanRunning || model.wirelessDevice != nil || !model.discovered.isEmpty)
+                                     ? Color.primary : Color.secondary)
                 Spacer(minLength: 6)
                 if model.scanRunning {
                     Text(verbatim: "\(model.scanScanned)/\(model.scanTotal)")
@@ -1081,6 +1082,8 @@ struct ContentView: View {
 
     private var scanDotColor: Color {
         if model.scanRunning { return Theme.accent }
+        // 设备已连上就是绿的：首次启动时探测列表会被清理掉，不能只看列表是否为空
+        if model.wirelessDevice != nil { return Theme.ok }
         if model.scanPhase.contains("连不上") || model.scanPhase.contains("没找到") { return Theme.warn }
         if !model.discovered.isEmpty { return Theme.ok }
         return Color.secondary.opacity(0.5)
