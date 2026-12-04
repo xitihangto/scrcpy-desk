@@ -11,6 +11,14 @@ enum LocalNetwork {
     /// 枚举真实的局域网 IPv4 网卡。
     /// 虚拟网络一律排除：utun / Tailscale / WireGuard / OpenVPN 都是 IFF_POINTOPOINT，
     /// 再叠加地址过滤（169.254 链路本地、100.64/10 CGNAT）。
+    /// 虚拟网卡名字前缀：虚拟机 NAT、桥接、隧道、AirDrop 之类，一律不参与扫描
+    private static let virtualPrefixes = ["vmenet", "vmnet", "bridge", "tap", "tun", "gif",
+                                          "stf", "p2p", "ap", "awdl", "llw", "anpi", "utun"]
+
+    static func isVirtualInterface(_ name: String) -> Bool {
+        virtualPrefixes.contains { name.hasPrefix($0) }
+    }
+
     static func lanIPv4s() -> [LanIface] {
         var out: [LanIface] = []
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
@@ -32,6 +40,7 @@ enum LocalNetwork {
             guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
             let ip = String(cString: buf)
             guard isLanAddress(ip) else { continue }
+            if isVirtualInterface(String(cString: ifa.ifa_name)) { continue }   // 虚拟机 / 隧道 / 桥接
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,
                                 broadcast: flags & IFF_BROADCAST != 0))

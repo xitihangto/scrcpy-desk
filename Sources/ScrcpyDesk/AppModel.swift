@@ -201,6 +201,7 @@ final class AppModel: ObservableObject {
                     let names = list.map { "\(self.displayName(for: $0))(\($0.serial))" }
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
                 }
+                self.pruneStaleAdbEntries(list)
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
                 self.updateHint()
@@ -227,6 +228,29 @@ final class AppModel: ObservableObject {
             let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
             append("🏷 已识别 \(shown)（\(meta.model)） · Android \(meta.android) · SN \(sn)")
         }
+    }
+
+    private var lastPruneAt = Date.distantPast
+
+    /// 清掉 adb 里的僵尸条目：离线的 TCP 设备，且不是我们记录/已知的那台
+    /// （典型来源：虚拟机 NAT 网段被扫到、或手动连过的失效地址）
+    private func pruneStaleAdbEntries(_ list: [Device]) {
+        guard Date().timeIntervalSince(lastPruneAt) > 20 else { return }
+        let keepIPs = Set([record?.ip, activeSerial?.split(separator: ":").first.map(String.init)]
+                            .compactMap { $0 }
+                          + known.values.compactMap { $0.lastIP })
+        let stale = list.filter { dev in
+            guard !dev.online, !dev.isUSB, dev.serial.contains(":") else { return false }
+            let ip = String(dev.serial.split(separator: ":").first ?? "")
+            return !keepIPs.contains(ip)
+        }
+        guard !stale.isEmpty else { return }
+        lastPruneAt = Date()
+        for dev in stale {
+            _ = Shell.run(adbBin, ["disconnect", dev.serial], timeout: 5)
+            append("🧹 已断开失效的 adb 连接：\(dev.serial)")
+        }
+        main { self.refresh() }
     }
 
     /// 设备后来连上了：把探测列表里对应的行同步成「已识别」，别让界面自相矛盾
