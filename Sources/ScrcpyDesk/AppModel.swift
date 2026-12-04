@@ -29,6 +29,7 @@ struct KnownDevice: Codable {
     var serial: String
     var brand: String
     var model: String
+    var market: String?          // ro.config.marketing_name，比如 "HUAWEI P50"
     var android: String
     var lastIP: String
     var lastSeen: String
@@ -223,7 +224,8 @@ final class AppModel: ObservableObject {
             main { self.rememberMeta(meta, serial: sn, ip: ip) }
             guard !identifiedSerials.contains(sn) else { continue }   // USB 与无线是同一台，只报一次
             identifiedSerials.insert(sn)
-            append("🏷 已识别 \(meta.brand) \(meta.model) · Android \(meta.android) · SN \(sn)")
+            let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
+            append("🏷 已识别 \(shown)（\(meta.model)） · Android \(meta.android) · SN \(sn)")
         }
     }
 
@@ -283,7 +285,7 @@ final class AppModel: ObservableObject {
                               source: "scan", updated: "2026-12-03 22:45:00")
         known = [
             "FPP0221914004477": KnownDevice(serial: "FPP0221914004477", brand: "HUAWEI",
-                                             model: "ABR-AL00", android: "12",
+                                             model: "ABR-AL00", market: "HUAWEI P50", android: "12",
                                              lastIP: "192.168.1.34", lastSeen: "2026-12-03 22:45:00"),
             "8f3a2b1c": KnownDevice(serial: "8f3a2b1c", brand: "Xiaomi",
                                     model: "23013RK75C", android: "14",
@@ -534,13 +536,15 @@ final class AppModel: ObservableObject {
     }
 
     /// 一次 shell 拿全：品牌 / 型号 / 安卓版本 / 序列号
-    private func fetchMeta(serial: String) -> (brand: String, model: String, android: String, sn: String) {
-        let cmd = "getprop ro.product.brand; getprop ro.product.model; getprop ro.build.version.release; getprop ro.serialno"
+    private func fetchMeta(serial: String) -> (brand: String, model: String, android: String,
+                                               sn: String, market: String) {
+        let cmd = "getprop ro.product.brand; getprop ro.product.model; getprop ro.build.version.release; "
+                + "getprop ro.serialno; getprop ro.config.marketing_name"
         let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbDevices)
         let lines = r.output.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         func at(_ i: Int) -> String { i < lines.count ? lines[i] : "" }
-        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3))
+        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3), at(4))
     }
 
     private func fetchProp(serial: String, key: String) -> String {
@@ -987,11 +991,13 @@ final class AppModel: ObservableObject {
         known = map
     }
 
-    private func rememberMeta(_ meta: (brand: String, model: String, android: String, sn: String),
+    private func rememberMeta(_ meta: (brand: String, model: String, android: String,
+                                       sn: String, market: String),
                               serial: String, ip: String) {
         let key = meta.sn.isEmpty ? serial : meta.sn
         guard !key.isEmpty else { return }
         known[key] = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
+                                 market: meta.market.isEmpty ? nil : meta.market,
                                  android: meta.android, lastIP: ip, lastSeen: Self.stamp())
         guard !demo else { return }
         let enc = JSONEncoder()
@@ -1010,6 +1016,11 @@ final class AppModel: ObservableObject {
     func displayName(for dev: Device) -> String {
         let ip = String(dev.serial.split(separator: ":").first ?? "")
         func compose(_ k: KnownDevice) -> String {
+            let m = k.market ?? ""
+            if !m.isEmpty {
+                // market 一般已经带品牌（"HUAWEI P50"），品牌重复就别再拼一次
+                return m.lowercased().hasPrefix(k.brand.lowercased()) ? m : [k.brand, m].filter { !$0.isEmpty }.joined(separator: " ")
+            }
             let parts = [k.brand, k.model].filter { !$0.isEmpty }
             return parts.isEmpty ? dev.serial : parts.joined(separator: " ")
         }
@@ -1021,8 +1032,15 @@ final class AppModel: ObservableObject {
     /// 用缓存补全没连上的设备的展示信息
     func displayTitle(for dev: DiscoveredDevice) -> String {
         if !dev.title.hasPrefix("未知") && !dev.title.hasPrefix("序列号") { return dev.title }
-        if let k = known[dev.serial] { return "\(k.brand) \(k.model)" }
-        if let k = known.values.first(where: { $0.lastIP == dev.ip }) { return "\(k.brand) \(k.model)" }
+        func compose(_ k: KnownDevice) -> String {
+            let m = k.market ?? ""
+            if !m.isEmpty {
+                return m.lowercased().hasPrefix(k.brand.lowercased()) ? m : [k.brand, m].filter { !$0.isEmpty }.joined(separator: " ")
+            }
+            return "\(k.brand) \(k.model)"
+        }
+        if let k = known[dev.serial] { return compose(k) }
+        if let k = known.values.first(where: { $0.lastIP == dev.ip }) { return compose(k) }
         return dev.title
     }
 

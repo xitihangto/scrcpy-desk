@@ -952,7 +952,8 @@ struct ContentView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                 if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
-                    Text(verbatim: "SN \(k.serial)" + (k.android.isEmpty ? "" : " · Android \(k.android)"))
+                    Text(verbatim: (k.model.isEmpty ? "" : "\(k.model) · ")
+                            + "SN \(k.serial)" + (k.android.isEmpty ? "" : " · Android \(k.android)"))
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
