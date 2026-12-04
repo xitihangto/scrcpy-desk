@@ -930,7 +930,7 @@ struct ContentView: View {
     private var hintDotColor: Color {
         if model.running { return Theme.accent }
         if !model.booted { return Theme.warn }
-        if model.hint.contains("息屏") { return Theme.warn }
+        if model.hint.contains("锁屏") || model.hint.contains("息屏") { return Theme.warn }
         return Theme.ok
     }
 
@@ -1100,7 +1100,7 @@ struct ContentView: View {
                 Image(systemName: "lightbulb")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(Theme.warn)
-                Text("探测前请让手机保持亮屏：息屏后系统会限制 Wi-Fi，可能扫不到。")
+                Text("探测时请保持手机亮屏并解锁：锁屏后系统会限制 Wi-Fi，容易扫不到。")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

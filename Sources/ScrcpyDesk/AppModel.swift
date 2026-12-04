@@ -64,7 +64,7 @@ struct DiscoveredDevice: Identifiable, Hashable {
         switch state {
         case "device": break
         case "unauthorized": parts.append("需要在手机上点「允许 USB 调试」")
-        case "端口未开": parts.append("端口不通，可能息屏了")
+        case "端口未开": parts.append("端口不通，可能锁屏了")
         default: parts.append(state)
         }
         return parts.joined(separator: " · ")
@@ -543,7 +543,7 @@ final class AppModel: ObservableObject {
         if !booted { hint = "软件正在初始化"; return }
         if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
-            hint = "手机可能已息屏，点亮屏幕后重试"
+            hint = "手机可能锁屏了，解锁后重试"
             return
         }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
@@ -954,7 +954,7 @@ final class AppModel: ObservableObject {
                     self.scanPhase = "第一轮没发现，放宽超时重扫一遍…"
                     self.scanScanned = 0
                 }
-                self.append("第一轮 0 命中，用 1.5s 超时重扫（息屏设备首包可能很慢）")
+                self.append("第一轮 0 命中，用 1.5s 超时重扫（锁屏设备首包可能很慢）")
                 found = self.probeAll(hosts, port: port, timeout: 1500) { done in
                     self.main { self.scanScanned = done }
                 }
@@ -967,7 +967,7 @@ final class AppModel: ObservableObject {
                     self.busy = false
                     self.refresh()
                     self.scanPhase = "没找到带 adb 的设备"
-                    self.hint = "局域网里没有开着 \(port) 的设备。确认手机亮屏且连着同一个 Wi-Fi，或插线用「USB 插线探测」"
+                    self.hint = "局域网里没扫到设备。确认手机已解锁、连着同一个 Wi-Fi，或改用「USB 插线探测」"
                     self.append("探测结束：0 台")
                     return
                 }
@@ -1083,9 +1083,9 @@ final class AppModel: ObservableObject {
         if ready.isEmpty {
             if !discovered.isEmpty {
                 wakeHint = true
-                hint = "扫到端口但连不上，手机可能已息屏"
-                scanPhase = "找到设备但连不上（可能息屏）"
-                append("💡 提示：端口能扫到但连不上，手机大概息屏了 —— 点亮屏幕后再试")
+                hint = "扫到端口但连不上，手机可能锁屏了"
+                scanPhase = "找到设备但连不上（可能锁屏）"
+                append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
                 busy = false
             }
             return
