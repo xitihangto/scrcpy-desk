@@ -177,7 +177,16 @@ final class AppModel: ObservableObject {
     }
 
     /// adb 有时会把已关机/断网的设备继续标成 device，用一次 TCP 探测把它清掉
+    /// 模拟器 / 本机回环 / QEMU 用户态网络的 adb 条目不属于"手机"，一律丢掉
+    private static func isNoiseSerial(_ serial: String) -> Bool {
+        let s = serial.lowercased()
+        return s.hasPrefix("emulator-") || s.hasPrefix("127.0.0.1:")
+            || s.hasPrefix("10.0.2.") || s.hasPrefix("localhost")
+    }
+
     private func pruneDeadDevices(_ list: [Device]) -> [Device] {
+        // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
+        let list = list.filter { !Self.isNoiseSerial($0.serial) }
         let port = record?.port ?? 5555
         let dead = list.filter { !$0.isUSB && $0.online }.compactMap { d -> String? in
             let ip = String(d.serial.split(separator: ":").first ?? "")
@@ -190,7 +199,7 @@ final class AppModel: ObservableObject {
             append("⚠️ \(serial) 已失联（端口不通），已从列表移除")
             main { self.wakeHint = true }
         }
-        return Self.adbDevices(adbBin)
+        return Self.adbDevices(adbBin).filter { !Self.isNoiseSerial($0.serial) }
     }
 
     private func pollDevices() {

@@ -12,8 +12,9 @@ enum LocalNetwork {
     /// 虚拟网络一律排除：utun / Tailscale / WireGuard / OpenVPN 都是 IFF_POINTOPOINT，
     /// 再叠加地址过滤（169.254 链路本地、100.64/10 CGNAT）。
     /// 虚拟网卡名字前缀：虚拟机 NAT、桥接、隧道、AirDrop 之类，一律不参与扫描
-    private static let virtualPrefixes = ["vmenet", "vmnet", "bridge", "tap", "tun", "gif",
-                                          "stf", "p2p", "ap", "awdl", "llw", "anpi", "utun"]
+    private static let virtualPrefixes = ["vmenet", "vmnet", "vboxnet", "vnic", "feth", "docker",
+                                          "bridge", "tap", "tun", "gif", "stf", "p2p", "ap",
+                                          "awdl", "llw", "anpi", "utun"]
 
     /// 常见虚拟化产品的默认网段：即使网卡名字认不出来，也把这些 /24 拒掉
     /// （UTM/QEMU 用户态、VirtualBox host-only、Docker bridge、QEMU 默认）
