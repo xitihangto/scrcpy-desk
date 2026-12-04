@@ -631,7 +631,7 @@ struct ContentView: View {
                 }
                 Text("插上数据线会自动探测并切无线；也可点下面按钮手动重试。")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let usb = model.usbDevice {
@@ -647,8 +647,8 @@ struct ContentView: View {
                     }
                 } else {
                     Text("当前没有 USB 设备")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.82))
                 }
 
                 if model.wiredFallback && model.usbDevice != nil {
