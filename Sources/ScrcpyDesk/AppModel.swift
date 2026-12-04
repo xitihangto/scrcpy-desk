@@ -99,6 +99,8 @@ final class AppModel: ObservableObject {
     @Published var running = false
     @Published var hint = "初始化中…"
     @Published var version = "?"
+    /// 首次自动扫描是否已结束（结束就显示"软件已就绪"，不管有没有扫到设备）
+    @Published var booted = false
     @Published var ready = false
 
     // 局域网探测
@@ -160,6 +162,10 @@ final class AppModel: ObservableObject {
             self.performRefresh(autoScanIfMissing: true)
         }
         startWatching()
+        // 兜底：万一扫描没正常收尾，20 秒后也要进入"已就绪"，不能一直卡在初始化
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            self?.booted = true
+        }
     }
 
     /// 每 2 秒轻量轮询一次设备列表：既能让界面状态跟得上，也能自动发现刚插上的 USB
@@ -381,6 +387,9 @@ final class AppModel: ObservableObject {
         }
         if autoScanIfMissing, !list.contains(where: { $0.online }) {
             main { self.startScan(reason: "启动时没找到在线设备，自动探测局域网…") }
+        } else {
+            // 启动时设备已经在线，不需要扫描 —— 初始化到此结束，直接进"已就绪"
+            main { self.booted = true; self.updateHint() }
         }
     }
 
@@ -509,6 +518,7 @@ final class AppModel: ObservableObject {
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
+        if !booted { hint = "软件正在初始化"; return }
         if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
             hint = "手机可能已息屏，点亮屏幕后重试"
@@ -520,15 +530,13 @@ final class AppModel: ObservableObject {
         } else if wirelessDevice != nil, usbDevice != nil {
             hint = "无线已连通，可以拔线了"
         } else if wirelessDevice != nil {
-            hint = "无线已连接"
+            hint = "软件已就绪"      // 已连接不再单独说，避免和卡片上的「无线已连接」重复
         } else if usbDevice != nil {
             hint = "检测到 USB 设备，正在准备切无线"
         } else if offlineDevice != nil {
             hint = "设备离线，点「连接」重连"
-        } else if record != nil {
-            hint = "没检测到设备，点「连接」或「开始探测」"
         } else {
-            hint = "请插上数据线，插入后会自动探测"
+            hint = "软件已就绪"          // 扫到没扫到都这么说，避免和各处"已连接"重复
         }
         busy = false
     }
@@ -884,6 +892,7 @@ final class AppModel: ObservableObject {
         guard !prefixes.isEmpty else {
             hint = "只找到虚拟网卡（VPN / Tailscale），没有可用的局域网；请连上 Wi-Fi"
             append("❌ 没有可扫描的真实局域网网卡（虚拟网卡已全部忽略）")
+            booted = true
             return
         }
         let port = record?.port ?? 5555
@@ -1044,6 +1053,7 @@ final class AppModel: ObservableObject {
 
     /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
     private func finalizeScan(force: Bool = false) {
+        booted = true                       // 首次扫描收尾：进入"已就绪"
         let ready = discovered.filter { $0.verified }
         if ready.isEmpty {
             if !discovered.isEmpty {

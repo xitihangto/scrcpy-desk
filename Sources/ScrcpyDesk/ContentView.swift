@@ -846,10 +846,10 @@ struct ContentView: View {
 
     private var hintCard: some View {
         HStack(alignment: .top, spacing: 7) {
-            Image(systemName: hintIcon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(hintColor)
-                .padding(.top, 1)
+            Circle()
+                .fill(hintDotColor)
+                .frame(width: 6, height: 6)
+                .padding(.top, 4)
             Text(model.hint)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
@@ -869,18 +869,12 @@ struct ContentView: View {
         )
     }
 
-    private var hintIcon: String {
-        if model.busy { return "hourglass" }
-        if model.wirelessDevice != nil { return "wifi" }
-        if model.usbDevice != nil { return "cable.connector" }
-        return "info.circle"
-    }
-
-    private var hintColor: Color {
+    /// 左下角状态点：初始化中为琥珀色，运行中为主色，其余（就绪）为绿色
+    private var hintDotColor: Color {
         if model.running { return Theme.accent }
-        if model.wirelessDevice != nil { return Theme.ok }
-        if model.usbDevice != nil { return Theme.warn }
-        return .secondary
+        if !model.booted { return Theme.warn }
+        if model.hint.contains("息屏") { return Theme.warn }
+        return Theme.ok
     }
 
     // MARK: 右栏
