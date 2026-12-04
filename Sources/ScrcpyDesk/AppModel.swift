@@ -164,6 +164,7 @@ final class AppModel: ObservableObject {
             self.performRefresh(autoScanIfMissing: true)
         }
         startWatching()
+        trimLogIfNeeded()
         // 兜底：万一扫描没正常收尾，20 秒后也要进入"已就绪"，不能一直卡在初始化
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             self?.booted = true
@@ -1293,6 +1294,22 @@ final class AppModel: ObservableObject {
     }
 
     private var logURL: URL { Paths.support.appendingPathComponent(demo ? "demo.log" : "last.log") }
+
+    /// 日志超过 512KB 就只保留末尾 128KB，避免长期使用后无限膨胀（又不丢最近的现场）
+    private func trimLogIfNeeded() {
+        let url = logURL
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? Int, size > 512 * 1024,
+              let data = try? Data(contentsOf: url) else { return }
+        let tail = data.suffix(128 * 1024)
+        // 从第一个换行处开始，避免把一行切两半
+        if let nl = tail.firstIndex(of: 0x0A) {
+            let start = tail.index(after: nl)
+            try? Data(tail[start...]).write(to: url)
+        } else {
+            try? Data(tail).write(to: url)
+        }
+    }
 
     private func persist(line: String) {
         let url = logURL
