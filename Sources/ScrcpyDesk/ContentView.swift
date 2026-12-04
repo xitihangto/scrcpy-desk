@@ -531,6 +531,7 @@ struct ContentView: View {
             .scaledToFit()
             .frame(width: 30, height: 30)
             .scaleEffect(brandIconHovering ? 1.16 : 1.0)
+            .background(Color.white)                       // 纯白底，盖掉图标圆角外的透明区
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -552,7 +553,6 @@ struct ContentView: View {
                 Text("无线投屏").font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Spacer()
-            Chip(text: model.version, tint: Theme.accent)
         }
     }
 
