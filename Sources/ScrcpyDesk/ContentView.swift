@@ -440,6 +440,7 @@ extension InfoRow where Trailing == EmptyView {
 struct ContentView: View {
     @ObservedObject var model: AppModel
     @State private var showResetConfirm = false
+    @State private var brandIconHovering = false
 
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
@@ -520,17 +521,32 @@ struct ContentView: View {
         )
     }
 
+    /// 左上角品牌图标：直接用 app 自己的图标，无渐变底，一圈细黑边；
+    /// 鼠标移入/移出时内部图案做弹性缩放
+    private var brandIcon: some View {
+        let icon = NSImage(named: NSImage.applicationIconName) ?? NSImage()
+        return Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: 30, height: 30)
+            .scaleEffect(brandIconHovering ? 1.16 : 1.0)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.38), lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .onHover { inside in
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) {
+                    brandIconHovering = inside
+                }
+            }
+    }
+
     private var brand: some View {
         HStack(spacing: 9) {
-            Image(systemName: "play.rectangle.on.rectangle")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 30, height: 30)
-                .background(
-                    LinearGradient(colors: [Theme.accent.opacity(0.22), Theme.accent.opacity(0.08)],
-                                   startPoint: .top, endPoint: .bottom)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            brandIcon
             VStack(alignment: .leading, spacing: 0) {
                 Text("Scrcpy Desk").font(.system(size: 13, weight: .bold))
                 Text("无线投屏").font(.system(size: 10)).foregroundStyle(.secondary)
