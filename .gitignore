@@ -4,7 +4,7 @@ build/
 *.app
 
 # 第三方二进制（用 scripts/fetch-scrcpy.sh 拉取，不进仓库）
-vendor/bin/
+vendor/
 
 # macOS 杂物
 .DS_Store

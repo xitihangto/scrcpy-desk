@@ -28,18 +28,34 @@ jobs:
           xcodebuild -version || true
           echo "arch: $(uname -m)"
 
-      - name: 拉取 scrcpy 二进制
-        run: ./scripts/fetch-scrcpy.sh --download
+      - name: 拉取 scrcpy 二进制（arm64 + x86_64）
+        run: ./scripts/fetch-scrcpy.sh --arch both --download
 
-      - name: 编译
-        run: ./scripts/build.sh
-
-      - name: 打包
+      # 两个架构都在 macos-15(arm64) 上交叉编译：
+      # x86_64 的产物由 swiftc 的交叉编译生成，不需要 Intel runner
+      - name: 编译 + 打包 arm64
         run: |
+          ./scripts/build.sh --arch arm64
           cd dist
           ditto -c -k --sequesterRsrc --keepParent ScrcpyDesk.app ScrcpyDesk-macos-arm64.zip
           shasum -a 256 ScrcpyDesk-macos-arm64.zip > ScrcpyDesk-macos-arm64.zip.sha256
-          ls -lh
+
+      - name: 编译 + 打包 x86_64（Intel）
+        run: |
+          ./scripts/build.sh --arch x86_64
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent ScrcpyDesk.app ScrcpyDesk-macos-x86_64.zip
+          shasum -a 256 ScrcpyDesk-macos-x86_64.zip > ScrcpyDesk-macos-x86_64.zip.sha256
+
+      - name: 校验产物架构
+        run: |
+          ls -lh dist/*.zip
+          for a in arm64 x86_64; do
+            rm -rf /tmp/chk-$a && mkdir -p /tmp/chk-$a
+            unzip -q dist/ScrcpyDesk-macos-$a.zip -d /tmp/chk-$a
+            file /tmp/chk-$a/ScrcpyDesk.app/Contents/MacOS/ScrcpyDesk
+            file /tmp/chk-$a/ScrcpyDesk.app/Contents/Resources/bin/scrcpy
+          done
 
       - name: 上传到 release
         uses: softprops/action-gh-release@v2
@@ -47,4 +63,6 @@ jobs:
           files: |
             dist/ScrcpyDesk-macos-arm64.zip
             dist/ScrcpyDesk-macos-arm64.zip.sha256
+            dist/ScrcpyDesk-macos-x86_64.zip
+            dist/ScrcpyDesk-macos-x86_64.zip.sha256
           generate_release_notes: true

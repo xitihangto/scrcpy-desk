@@ -1,6 +1,6 @@
 # Scrcpy Desk
 
-**v0.8.0** · macOS 上的 scrcpy 无线投屏控制台
+**v0.9.0** · macOS 上的 scrcpy 无线投屏控制台
 
 把日常用 scrcpy 的那套命令行（插线读 IP → 切无线 → 调画质 → 投屏）包成一个图形界面。自用工具，界面走「淡雅 + 水晶玻璃」风格，不联网、不统计、不自动更新。
 
@@ -21,7 +21,9 @@ Scrcpy Desk 做的只有一件事：把 `adb` 探测、`tcpip 5555`、`connect`�
 
 ## 安装
 
-### 推荐：直接下载打包好的 app（Apple Silicon）
+### 推荐：直接下载打包好的 app
+
+**Apple Silicon（M 系列）**：
 
 ```bash
 curl -L -o ScrcpyDesk.zip \
@@ -29,6 +31,17 @@ curl -L -o ScrcpyDesk.zip \
 unzip -o ScrcpyDesk.zip -d /Applications
 open /Applications/ScrcpyDesk.app
 ```
+
+**Intel 芯片**：
+
+```bash
+curl -L -o ScrcpyDesk.zip \
+  https://github.com/xitihangto/scrcpy-desk/releases/latest/download/ScrcpyDesk-macos-x86_64.zip
+unzip -o ScrcpyDesk.zip -d /Applications
+open /Applications/ScrcpyDesk.app
+```
+
+不确定自己的机器是哪种：`uname -m` → `arm64` 用第一个，`x86_64` 用第二个。
 
 **为什么要用 `curl`**：Safari/Chrome 下载的文件会带上 `com.apple.quarantine` 隔离属性，而这个 app 是自签名、没有走 Apple 公证，双击会被 Gatekeeper 拦下。`curl` 不会打这个标记，所以能直接打开。
 
@@ -44,8 +57,11 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 git clone https://github.com/xitihangto/scrcpy-desk
 cd scrcpy-desk
 
-scripts/fetch-scrcpy.sh --download   # 从 scrcpy 官方 release 拉二进制到 vendor/bin
-scripts/build.sh                     # 用 swiftc 直接编译（不需要 Xcode 工程）
+scripts/fetch-scrcpy.sh --download              # 拉 arm64 的 scrcpy 到 vendor/arm64
+scripts/build.sh                                # 默认 arm64
+# Intel：
+scripts/fetch-scrcpy.sh --arch x86_64 --download  # 同上，拉 x86_64
+scripts/build.sh --arch x86_64
 make install                         # 装到 /Applications
 ```
 
@@ -190,6 +206,14 @@ scripts/build-demo.sh            # 生成演示包（两台模拟设备，不碰
 ---
 
 ## 更新日志
+
+### v0.9.0
+
+- **支持 Intel Mac**：新增 `ScrcpyDesk-macos-x86_64.zip`，与 Apple Silicon 版并行发布
+- `scripts/build.sh` 新增 `--arch arm64|x86_64`；`scripts/fetch-scrcpy.sh` 新增 `--arch both`
+- 外带二进制按架构分目录（`vendor/arm64`、`vendor/x86_64`），构建时会自检架构，
+  防止把 arm64 的 scrcpy 误打进 Intel 包里
+- CI 在同一个 arm64 runner 上交叉编译两个架构，产物各带 sha256
 
 ### v0.8.0
 
