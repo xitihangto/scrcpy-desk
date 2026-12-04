@@ -101,6 +101,8 @@ struct PillButtonStyle: ButtonStyle {
     var kind: Kind = .normal
     var compact = false
 
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
@@ -116,7 +118,9 @@ struct PillButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(border, lineWidth: 1)
             )
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .opacity(!isEnabled ? 0.38 : (configuration.isPressed ? 0.8 : 1))
+            .saturation(isEnabled ? 1 : 0)          // 禁用时顺带去掉颜色，一眼看出不可点
+            .allowsHitTesting(isEnabled)
     }
 
     private func bgColors(pressed: Bool) -> [Color] {
@@ -583,10 +587,10 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Button("连接") { model.connectWireless() }
                         .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                        .disabled(model.busy || model.record == nil || model.isUndecided)
+                        .disabled(!model.canConnect)
                     Button("断开") { model.disconnectWireless() }
                         .buttonStyle(PillButtonStyle(compact: true))
-                        .disabled(model.record == nil || model.isUndecided)
+                        .disabled(!model.canDisconnect)
                     Spacer()
                 }
             }

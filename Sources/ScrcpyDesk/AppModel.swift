@@ -454,6 +454,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 「连接」可用：还没连上、有记录可连、且没在忙/投屏
+    var canConnect: Bool {
+        guard !busy, !running, !isUndecided else { return false }
+        guard record != nil else { return false }
+        return wirelessDevices.isEmpty
+    }
+
+    /// 「断开」可用：当前确实有无线连接，且没在投屏/忙
+    var canDisconnect: Bool {
+        guard !busy, !running else { return false }
+        return !wirelessDevices.isEmpty
+    }
+
     var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
     var wirelessDevices: [Device] { devices.filter { !$0.isUSB && $0.online } }
     var wirelessDevice: Device? { wirelessDevices.first }
