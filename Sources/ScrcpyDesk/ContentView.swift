@@ -989,8 +989,12 @@ struct ContentView: View {
     /// 同一台设备同时有 USB 与无线时，只显示一行，右侧标出两条连接
     /// 图标区宽度随实际图标数量收缩：两个 34pt，一个 18pt（避免拔线后留一大块空白）
     private func iconWidth(for m: AppModel.MergedDevice) -> CGFloat {
-        let count = (m.usb != nil ? 1 : 0) + (m.wireless != nil ? 1 : 0)
-        return count >= 2 ? 34 : 18
+        iconCount(for: m) >= 2 ? 34 : 18
+    }
+
+    /// 单图标时保持原来的居中风格（不要因为多出的间隔被推到左边），双图标才左对齐
+    private func iconCount(for m: AppModel.MergedDevice) -> Int {
+        (m.usb != nil ? 1 : 0) + (m.wireless != nil ? 1 : 0)
     }
 
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
@@ -1014,7 +1018,7 @@ struct ContentView: View {
                         .foregroundStyle(Theme.bad)
                 }
             }
-            .frame(width: iconWidth(for: m), alignment: .leading)
+            .frame(width: iconWidth(for: m), alignment: iconCount(for: m) >= 2 ? .leading : .center)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.displayName(for: d))
                     .font(.system(size: 12, weight: .semibold))
