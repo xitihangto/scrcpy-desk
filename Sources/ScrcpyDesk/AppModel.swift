@@ -187,6 +187,12 @@ final class AppModel: ObservableObject {
             || s.hasPrefix("10.0.2.") || s.hasPrefix("localhost")
     }
 
+    // MARK: 最高优先级原则（用户 2026-12-05 定，实测确认）
+    // 投屏运行期间，绝不允许轮询网络状态、探测端口、断开连接或重启 adb server。
+    // 历史上就是每 2 秒的端口探测在负载高时超时一次，我们主动 adb disconnect，
+    // 把正在用的传输砍掉，表现为"投屏看着看着自己断"。
+    // 运行中允许做的只有：读 adb devices（纯查询），以及 UI 状态刷新。
+
     private func pruneDeadDevices(_ list: [Device]) -> [Device] {
         // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
         let list = list.filter { !Self.isNoiseSerial($0.serial) }
@@ -255,6 +261,7 @@ final class AppModel: ObservableObject {
     /// 清掉 adb 里的僵尸条目：离线的 TCP 设备，且不是我们记录/已知的那台
     /// （典型来源：虚拟机 NAT 网段被扫到、或手动连过的失效地址）
     private func pruneStaleAdbEntries(_ list: [Device]) {
+        guard !running else { return }              // 投屏期间绝不 disconnect 任何东西
         guard Date().timeIntervalSince(lastPruneAt) > 20 else { return }
         let keepIPs = Set([record?.ip, activeSerial?.split(separator: ":").first.map(String.init)]
                             .compactMap { $0 }
@@ -303,7 +310,8 @@ final class AppModel: ObservableObject {
 
     /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
     private func autoUSBIfNeeded() {
-        guard !demo, !busy, !scanRunning else { return }
+        // 投屏期间插线也不自动切：adb tcpip 会让手机上 adbd 重启，现有投屏立即断
+        guard !demo, !busy, !scanRunning, !running else { return }
         guard let usb = usbDevice else {
             autoDetectedUSB = ""
             return
@@ -914,7 +922,7 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        guard ready, !scanRunning else { return }
+        guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
         let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
         guard !prefixes.isEmpty else {
             hint = "只找到虚拟网卡（VPN / Tailscale），没有可用的局域网；请连上 Wi-Fi"

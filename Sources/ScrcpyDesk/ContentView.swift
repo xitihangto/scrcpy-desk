@@ -1082,7 +1082,8 @@ struct ContentView: View {
                 Button(model.scanRunning ? "扫描中…"
                        : (model.wirelessDevice != nil ? "重新探测" : "开始探测")) { model.startScan() }
                     .buttonStyle(PillButtonStyle(compact: true))
-                    .disabled(model.scanRunning || model.busy)
+                    // 投屏期间禁止扫描：探测正在用的那台会干扰传输
+                    .disabled(model.scanRunning || model.busy || model.running)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
