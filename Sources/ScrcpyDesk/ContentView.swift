@@ -529,7 +529,7 @@ struct ContentView: View {
             Button("取消", role: .cancel) { }
             Button("重置", role: .destructive) { model.resetAll() }
         } message: {
-            Text("会清空记住的手机 IP、机型缓存和画质设置，恢复到刚安装的状态。此操作不可撤销。")
+            Text("会断开所有连接，并清空记住的手机 IP、机型缓存、画质设置和日志。\n重置后不会自动探测，点「开始探测」或重启 App 才会重新开始。此操作不可撤销。")
         }
     }
 

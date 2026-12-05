@@ -46,6 +46,10 @@ open /Applications/ScrcpyDesk.app
 xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 ```
 
+> 一般不需要 `sudo`：App 拖进「应用程序」后属主就是你，普通用户即可改属性。
+> 如果报 `Operation not permitted`（比如你是用 `sudo cp` 装进去的，文件属主是 root），
+> 那就前面加 `sudo` 再执行一次。
+
 **校验（可选）**：同目录下有 `.sha256` 文件，`shasum -a 256 -c ScrcpyDesk-macos-arm64.zip.sha256` 可校验完整性。
 
 ---
@@ -136,6 +140,7 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 
 **提示「已损坏」或打不开**
 用 `xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app` 去掉隔离标记（见上方安装说明）。
+若提示 `Operation not permitted`，说明 App 的属主不是当前用户，改用 `sudo xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app`。
 
 ---
 

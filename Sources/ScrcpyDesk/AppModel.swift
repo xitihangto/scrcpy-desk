@@ -1,6 +1,11 @@
 import Foundation
 import SwiftUI
 
+extension Notification.Name {
+    /// 重置 App 后请求把窗口恢复成默认大小
+    static let scrcpyDeskResetWindow = Notification.Name("ScrcpyDeskResetWindow")
+}
+
 // MARK: - 数据模型
 
 struct Device: Identifiable, Hashable {
@@ -134,6 +139,9 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
+    /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、自动重连、USB 监听），
+    /// 直到用户手动点「开始探测」/「连接」或重启 App
+    private var autoPaused = false
     // 无线自动重连（用户手动断开 / 投屏中 / 正在扫描时一律不做）
     private var userDisconnected = false
     private var reconnectAttempts = 0
@@ -231,7 +239,7 @@ final class AppModel: ObservableObject {
     }
 
     private func pollDevices() {
-        guard ready, !demo else { return }
+        guard ready, !demo, !autoPaused else { return }
         adbQueue.async { [weak self] in
             guard let self else { return }
             let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
@@ -345,6 +353,7 @@ final class AppModel: ObservableObject {
     /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
     /// Wi-Fi 掉线后恢复时自动把设备连回来（三道保险：不投屏时、用户没手动断、连上要验明身份）
     private func maybeAutoReconnect() {
+        guard !autoPaused else { return }
         guard !demo, !running, !busy, !scanRunning else { return }
         guard !userDisconnected, !reconnectGiveUp, !reconnectInFlight else { return }
         // 条件：没有在线的无线设备（USB 插着也算），且有上次记录的 IP
@@ -430,6 +439,7 @@ final class AppModel: ObservableObject {
 
     /// 盯住系统 USB 总线：用来区分"线掉了"和"adbd/adb server 掉了"
     private func trackUSBOnBus() {
+        guard !autoPaused else { return }
         let sn = record?.serial_usb ?? known.values.first?.serial ?? ""
         guard !sn.isEmpty else { return }
         let onBus = USBProbe.isOnBus(serial: sn)
@@ -444,6 +454,7 @@ final class AppModel: ObservableObject {
 
     /// 投屏意外中断后的恢复：若线还在总线上、只是 adb 侧丢了传输，就重启 adb server 再试
     private func recoverIfUSBPresentButADBLost() {
+        guard !autoPaused else { return }
         let sn = record?.serial_usb ?? ""
         guard !sn.isEmpty, USBProbe.isOnBus(serial: sn) else { return }
         let hasUSBDevice = Self.adbDevices(adbBin).contains { $0.isUSB && $0.online }
@@ -461,6 +472,7 @@ final class AppModel: ObservableObject {
     }
 
     private func autoUSBIfNeeded() {
+        guard !autoPaused else { return }
         // 投屏期间插线也不自动切：adb tcpip 会让手机上 adbd 重启，现有投屏立即断
         guard !demo, !busy, !scanRunning, !running else { return }
         guard let usb = usbDevice else {
@@ -749,6 +761,10 @@ final class AppModel: ObservableObject {
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
         if !booted { hint = "软件正在初始化"; return }
+        if autoPaused {
+            hint = "已重置，点「开始探测」或重启 App 重新开始"
+            return
+        }
         if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
             hint = "手机可能锁屏了，解锁后重试"
@@ -774,6 +790,7 @@ final class AppModel: ObservableObject {
     // MARK: USB 探测
 
     func detectAndRecordIP() {
+        autoPaused = false
         guard !demo, ready else {
             if demo { append("🧪 DEMO：插线探测在演示里不执行（本机无 USB 设备）") }
             return
@@ -960,6 +977,7 @@ final class AppModel: ObservableObject {
     }
 
     func connectWireless() {
+        autoPaused = false
         userDisconnected = false
         reconnectGiveUp = false
         reconnectAttempts = 0
@@ -1085,10 +1103,34 @@ final class AppModel: ObservableObject {
             append("🧪 DEMO：重置不执行")
             return
         }
+        // ① 断开一切连接：停投屏、断开所有无线的 adb 连接
+        if running { stopScrcpy() }
+        let wirelessSerials = devices.filter { !$0.isUSB }.map(\.serial)
+        var toDisconnect = wirelessSerials
+        if let rec = record, !toDisconnect.contains("\(rec.ip):\(rec.port)") {
+            toDisconnect.append("\(rec.ip):\(rec.port)")
+        }
+        if !toDisconnect.isEmpty {
+            adbQueue.async { [weak self] in
+                guard let self else { return }
+                for serial in toDisconnect {
+                    _ = Shell.run(self.adbBin, ["disconnect", serial], timeout: Timeout.adbShort)
+                }
+            }
+        }
+
+        // ② 持久化与内存全部归零（含窗口大小这类系统偏好）
         try? FileManager.default.removeItem(at: Paths.deviceFile)
         try? FileManager.default.removeItem(at: Paths.settingsFile)
         try? FileManager.default.removeItem(at: knownURL)
         try? FileManager.default.removeItem(at: logURL)
+        Paths.nukeSupportDir()
+        if let bid = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bid)
+            UserDefaults.standard.synchronize()
+            Paths.nukeSavedState(bundleID: bid)
+        }
+        NotificationCenter.default.post(name: .scrcpyDeskResetWindow, object: nil)
 
         record = nil
         known = [:]
@@ -1100,9 +1142,23 @@ final class AppModel: ObservableObject {
         autoDetectedUSB = ""
         mdnsSerials = []
         devices = []
+        wiredFallback = false
+        wiredReason = ""
+        wakeHint = false
+        userDisconnected = false
+        reconnectAttempts = 0
+        reconnectGiveUp = false
         log.removeAll()
-        append("🧹 已重置：IP 记录、机型缓存、画质设置、日志全部清空")
-        refresh()
+        for serial in toDisconnect { append("已断开 \(serial)") }
+
+        // ③ 停止一切自动行为，直到用户手动恢复
+        autoPaused = true
+        append("🧹 已重置：连接已断开，IP 记录 / 机型缓存 / 画质设置 / 日志已清空")
+        append("⏸ 自动探测已暂停：点「开始探测」或重启 App 才会重新开始")
+        updateHint()
+        // prefs 赋值时 didSet 会把默认设置又写回磁盘 —— 这里再删一次，
+        // 保证重置后真的只剩一份日志，跟第一次安装一样
+        try? FileManager.default.removeItem(at: Paths.settingsFile)
     }
 
     func forgetRecord() {
@@ -1126,6 +1182,7 @@ final class AppModel: ObservableObject {
             }
             return
         }
+        autoPaused = false                                     // 用户手动扫描 → 恢复自动探测
         guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
         let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
         guard !prefixes.isEmpty else {

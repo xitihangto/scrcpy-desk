@@ -59,6 +59,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 首次启动给一个 4:3 的初始窗口（之后用户自己调过尺寸就不再干预）
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 重置 App 后把窗口也恢复成默认大小（否则窗口尺寸会被系统记住）
+        NotificationCenter.default.addObserver(
+            forName: .scrcpyDeskResetWindow, object: nil, queue: .main
+        ) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+                win.setContentSize(NSSize(width: 1040, height: 700))
+                win.center()
+            }
+        }
         // 隐藏标题栏文字（红绿灯右边那个），Dock 里的名字来自 Info.plist，不受影响
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             for win in NSApp.windows where win.canBecomeMain {
