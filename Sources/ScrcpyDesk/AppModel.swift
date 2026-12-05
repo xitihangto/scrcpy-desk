@@ -138,6 +138,7 @@ final class AppModel: ObservableObject {
     private var nextReconnectAt = Date.distantPast
     private var reconnectGiveUp = false
     private var lastMeasureSig = ""
+    private var lastUSBOnBus: Bool?          // nil = 还没测过
     private var identifiedThisSession = Set<String>()
     private var lastLoggedHint = ""
     private var identifiedSerials = Set<String>()
@@ -251,6 +252,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 self.pruneStaleAdbEntries(list)
+                self.trackUSBOnBus()
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
                 self.updateHint()
@@ -397,6 +399,38 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 盯住系统 USB 总线：用来区分"线掉了"和"adbd/adb server 掉了"
+    private func trackUSBOnBus() {
+        let sn = record?.serial_usb ?? known.values.first?.serial ?? ""
+        guard !sn.isEmpty else { return }
+        let onBus = USBProbe.isOnBus(serial: sn)
+        defer { lastUSBOnBus = onBus }
+        guard let last = lastUSBOnBus, last != onBus else { return }
+        if onBus {
+            append("🔌 USB 物理接入（系统总线已枚举出 \(sn)）")
+        } else {
+            append("🔌 USB 物理移除（系统总线上已没有 \(sn)，线材/接口侧）")
+        }
+    }
+
+    /// 投屏意外中断后的恢复：若线还在总线上、只是 adb 侧丢了传输，就重启 adb server 再试
+    private func recoverIfUSBPresentButADBLost() {
+        let sn = record?.serial_usb ?? ""
+        guard !sn.isEmpty, USBProbe.isOnBus(serial: sn) else { return }
+        let hasUSBDevice = Self.adbDevices(adbBin).contains { $0.isUSB && $0.online }
+        guard !hasUSBDevice else { return }
+        append("🔁 线还在系统总线上，但 adb 里没有这台 USB 设备 → 重启 adb server 试试")
+        _ = Shell.run(adbBin, ["kill-server"], timeout: Timeout.adbShort)
+        _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
+        let back = Self.adbDevices(adbBin)
+        if back.contains(where: { $0.isUSB }) {
+            append("✅ adb 重启后 USB 设备回来了")
+        } else {
+            append("❌ adb 重启后仍看不到 USB 设备（可能需要在手机上重新允许 USB 调试）")
+        }
+        main { self.refresh() }
     }
 
     private func autoUSBIfNeeded() {
@@ -1404,6 +1438,12 @@ final class AppModel: ObservableObject {
         append(unexpected ? "⚠️ 投屏意外中断（exit \(code)）：设备或 Wi-Fi 掉线"
                           : "投屏结束（exit \(code)）")
 
+        if unexpected {
+            adbQueue.async { [weak self] in
+                Thread.sleep(forTimeInterval: 1.0)
+                self?.recoverIfUSBPresentButADBLost()
+            }
+        }
         if unexpected, lastRunSerial.contains(":") {
             hint = "投屏中断（设备或 Wi-Fi 掉线），已尝试重连，可再点「启动投屏」"
             reconnectAfterDrop(lastRunSerial)
