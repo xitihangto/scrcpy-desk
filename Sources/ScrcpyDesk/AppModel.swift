@@ -136,6 +136,7 @@ final class AppModel: ObservableObject {
     private var reconnectInFlight = false
     private var nextReconnectAt = Date.distantPast
     private var reconnectGiveUp = false
+    private var lastMeasureSig = ""
     private var identifiedThisSession = Set<String>()
     private var lastLoggedHint = ""
     private var identifiedSerials = Set<String>()
@@ -239,7 +240,11 @@ final class AppModel: ObservableObject {
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
                 }
                 if ProcessInfo.processInfo.arguments.contains("--measure") {
-                    self.append("👥 设备 \(list.count) 台 → 合并后 \(self.mergedDevices.count) 行")
+                    let sig = "\(list.count)/\(self.mergedDevices.count)"
+                    if sig != self.lastMeasureSig {
+                        self.lastMeasureSig = sig
+                        self.append("👥 设备 \(list.count) 台 → 合并后 \(self.mergedDevices.count) 行")
+                    }
                 }
                 self.pruneStaleAdbEntries(list)
                 self.syncTarget()
@@ -328,7 +333,8 @@ final class AppModel: ObservableObject {
     private func maybeAutoReconnect() {
         guard !demo, !running, !busy, !scanRunning else { return }
         guard !userDisconnected, !reconnectGiveUp, !reconnectInFlight else { return }
-        guard devices.isEmpty, let rec = record, !rec.ip.isEmpty else { return }
+        // 条件：没有在线的无线设备（USB 插着也算），且有上次记录的 IP
+        guard wirelessDevices.isEmpty, let rec = record, !rec.ip.isEmpty else { return }
         guard Date() >= nextReconnectAt else { return }
 
         let addr = "\(rec.ip):\(rec.port)"
@@ -370,14 +376,14 @@ final class AppModel: ObservableObject {
                         self.hint = "上次的设备没回来：确认手机解锁并连着同一个 Wi-Fi，或点「重新探测」"
                     } else {
                         self.reconnectAttempts = n
-                        if n >= 5 {
-                            self.reconnectGiveUp = true
-                            self.append("❌ 自动重连放弃（已试 5 次）")
-                        } else {
-                            let backoff: [TimeInterval] = [0, 10, 30, 60, 60]
-                            let wait = backoff[min(n, backoff.count - 1)]
-                            self.nextReconnectAt = Date().addingTimeInterval(wait)
-                            self.append("…第 \(n) 次失败，\(Int(wait) ) 秒后再试")
+                        let backoff: [TimeInterval] = [0, 10, 30, 60, 60]
+                        let wait = backoff[min(n, backoff.count - 1)]
+                        self.nextReconnectAt = Date().addingTimeInterval(wait)
+                        // 只在第 1、5 次失败时报一次，避免每 60 秒刷屏；之后静默重试
+                        if n == 1 {
+                            self.append("…第 1 次失败，\(Int(wait)) 秒后再试")
+                        } else if n == 5 {
+                            self.append("…已试 5 次仍未连上，之后每 60 秒静默重试（手动点「连接」可立即重试）")
                         }
                     }
                 }
