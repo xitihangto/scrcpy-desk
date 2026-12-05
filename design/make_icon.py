@@ -8,6 +8,7 @@
 """
 from PIL import Image, ImageDraw, ImageFont
 import sys
+import os
 
 CANVAS = 1024          # 输出画布
 MARGIN = 100           # macOS 图标惯例留白
@@ -23,8 +24,15 @@ def font(p, s):
     try: return ImageFont.truetype(p, s)
     except Exception: return ImageFont.load_default()
 
+def zh_font(s):
+    """优先用黑体粗，缺失时回落 Hiragino 并靠描边加粗"""
+    if os.path.exists(ZH):
+        return font(ZH, s), 0
+    return font(ZH_FALLBACK, s), max(1, s // 60)
+
 EN = "/System/Library/Fonts/SFNS.ttf"
-ZH = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+ZH = "/System/Library/Fonts/STHeiti Medium.ttc"      # 黑体-简 粗：比 Hiragino 明显更粗
+ZH_FALLBACK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
 def draw_inner(frame: bool) -> Image.Image:
     k = INNER / CANVAS * SS          # 把 1024 标定的字号换算到超采样画布
@@ -33,10 +41,11 @@ def draw_inner(frame: bool) -> Image.Image:
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([0, 0, W-1, W-1], radius=int(W*0.225), fill=(255, 255, 255, 255))
 
-    f_t, f_c = font(EN, int(TITLE*k)), font(ZH, int(PILL_TXT*k))
+    f_t = font(EN, int(TITLE*k))
+    f_c, cn_stroke = zh_font(int(PILL_TXT*k))
     tb = d.textbbox((0,0), "scrcpy", font=f_t, stroke_width=int(3*k))
     th = tb[3] - tb[1]
-    lb = d.textbbox((0,0), "投屏中", font=f_c, stroke_width=max(1,int(k)))
+    lb = d.textbbox((0,0), "投屏中", font=f_c, stroke_width=cn_stroke)
     lw, lh = lb[2]-lb[0], lb[3]-lb[1]
 
     pad_x, pad_y = int(PILL_TXT*k*0.46), int(PILL_TXT*k*0.26)
@@ -51,7 +60,7 @@ def draw_inner(frame: bool) -> Image.Image:
     d.rounded_rectangle([cx-pil_w/2, py, cx+pil_w/2, py+pil_h],
                         radius=int(pil_h*0.32), fill=(16,16,16,255))
     d.text((cx, py+pil_h/2), "投屏中", font=f_c, fill=(255,255,255,255),
-           anchor="mm", stroke_width=max(1,int(k)), stroke_fill=(255,255,255,255))
+           anchor="mm", stroke_width=cn_stroke, stroke_fill=(255,255,255,255))
 
     if frame:   # 仅预览：1px 外框，用来判断占比
         d.rounded_rectangle([0,0,W-1,W-1], radius=int(W*0.225),
