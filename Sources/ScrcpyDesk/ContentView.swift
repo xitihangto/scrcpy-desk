@@ -987,6 +987,12 @@ struct ContentView: View {
     }
 
     /// 同一台设备同时有 USB 与无线时，只显示一行，右侧标出两条连接
+    /// 图标区宽度随实际图标数量收缩：两个 34pt，一个 18pt（避免拔线后留一大块空白）
+    private func iconWidth(for m: AppModel.MergedDevice) -> CGFloat {
+        let count = (m.usb != nil ? 1 : 0) + (m.wireless != nil ? 1 : 0)
+        return count >= 2 ? 34 : 18
+    }
+
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
         let d = m.primary
         return HStack(spacing: 8) {
@@ -1008,7 +1014,7 @@ struct ContentView: View {
                         .foregroundStyle(Theme.bad)
                 }
             }
-            .frame(width: 34, alignment: .leading)
+            .frame(width: iconWidth(for: m), alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.displayName(for: d))
                     .font(.system(size: 12, weight: .semibold))
