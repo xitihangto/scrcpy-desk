@@ -990,10 +990,25 @@ struct ContentView: View {
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
         let d = m.primary
         return HStack(spacing: 8) {
-            Image(systemName: m.wireless != nil ? "wifi" : (m.usb != nil ? "cable.connector" : "iphone.slash"))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(m.wireless != nil ? Theme.accent : (m.usb != nil ? Theme.amber : Theme.bad))
-                .frame(width: 18)
+            // 有线在左、无线在右；只有一种连接时只显示那一个
+            HStack(spacing: 3) {
+                if m.usb != nil {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                }
+                if m.wireless != nil {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                if m.usb == nil && m.wireless == nil {
+                    Image(systemName: "iphone.slash")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.bad)
+                }
+            }
+            .frame(width: 30, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.displayName(for: d))
                     .font(.system(size: 12, weight: .semibold))
@@ -1015,12 +1030,13 @@ struct ContentView: View {
                     .minimumScaleFactor(0.7)
             }
             if m.usb != nil {
-                Chip(text: "USB", tint: Theme.amber, filled: false)
+                Chip(text: "USB 已连接", tint: Theme.amber, filled: false)
             }
-            if m.wireless == nil && m.usb == nil {
+            if m.wireless != nil {
+                Chip(text: "WiFi 在线", tint: Theme.ok, filled: false)
+            }
+            if m.usb == nil && m.wireless == nil {
                 Chip(text: d.state, tint: Theme.bad, filled: false)
-            } else {
-                Chip(text: "在线", tint: Theme.ok, filled: false)
             }
             if model.wirelessDevices.count > 1 && m.wireless != nil {
                 let picked = model.activeSerial == m.wireless?.serial
