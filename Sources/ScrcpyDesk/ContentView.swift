@@ -958,18 +958,11 @@ struct ContentView: View {
 
     private var toolbar: some View {
         // 只有标题：刷新按钮已移除（状态本来就每 2 秒自动轮询，手动刷新是多余的入口）
-        // 控制台 + 链路胶囊 +（仅充电时）红字提示，三者作为整体水平居中
+        // 控制台 + 链路胶囊，整体水平居中
         HStack(spacing: 8) {
             Text("控制台").font(.system(size: 13, weight: .bold))
             if model.running {
                 Chip(text: model.mirroringOverUSB ? "有线投屏中" : "无线投屏中", tint: Theme.accent)
-            }
-            if model.running, model.mirroringOverUSB, model.isChargeOnlyUSB {
-                Text("充电模式投屏可能不稳定")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Theme.bad)
-                    .fixedSize()                 // 不换行、不被压缩
-                    .padding(.leading, 2)
             }
         }
         .frame(maxWidth: .infinity)

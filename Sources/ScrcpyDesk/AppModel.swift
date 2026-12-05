@@ -405,29 +405,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 当前是否"仅充电"模式：既没有 mtp 也没有 ptp 就算
-    var isChargeOnlyUSB: Bool {
-        guard !usbConfig.isEmpty else { return false }   // 读不到就不判，避免误伤
-        let c = usbConfig.lowercased()
-        return !c.contains("mtp") && !c.contains("ptp")
-    }
-
-    private func usbModeLabelText(_ config: String) -> String {
-        let c = config.lowercased()
-        if c.contains("ptp") { return "传照片" }
-        if c.contains("mtp") { return "传文件" }
-        return "仅充电（投屏可能不稳定）"
-    }
-
-    /// USB 用途的可读名，用于设备行展示
-    var usbModeLabel: String {
-        let c = usbConfig.lowercased()
-        if c.isEmpty { return "" }
-        if c.contains("ptp") { return "传照片" }
-        if c.contains("mtp") { return "传文件" }
-        return "仅充电"
-    }
-
     /// 读手机的 sys.usb.config（不走扫描，直接 adb shell）；10 秒节流
     private func refreshUSBConfig(_ list: [Device]) {
         guard let usb = list.first(where: { $0.isUSB && $0.online }) else {
@@ -443,7 +420,8 @@ final class AppModel: ObservableObject {
             let value = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
             self.main {
                 if value != self.usbConfig, !value.isEmpty {
-                    self.append("🔋 USB 用途：\(self.usbModeLabelText(value))（\(value)）")
+                    // 注意：华为等机型在「仅充电」下仍会报 mtp/mass_storage，这个值不能用来判断 UI 选择
+                    self.append("🔋 手机上报 USB 功能：\(value)")
                 }
                 self.usbConfig = value
             }
