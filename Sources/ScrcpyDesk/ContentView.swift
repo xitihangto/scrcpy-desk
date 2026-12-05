@@ -808,19 +808,26 @@ struct ContentView: View {
                     .foregroundStyle(Theme.ink.opacity(0.55))
             }
 
-            Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
-                .font(.system(size: 9.5))
-                .foregroundStyle(Theme.ink.opacity(0.78))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            // 描述区：垂直居中于「标题 ↔ 底部信息」之间，卡片高度变化时自动跟着居中
+            Spacer(minLength: 4)
 
-            VStack(alignment: .leading, spacing: 2) {
-                bullet("局域网探测 + mDNS，没连也能认出是哪台")
-                bullet("品牌型号、画质参数、上次 IP 自动记住")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.ink.opacity(0.78))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    bullet("局域网探测 + mDNS，没连也能认出是哪台")
+                    bullet("品牌型号、画质参数、上次 IP 自动记住")
+                }
+                .padding(.top, 1)
             }
-            .padding(.top, 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             HStack(spacing: 5) {
                 Text("@xitihangto")
@@ -883,7 +890,8 @@ struct ContentView: View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(Theme.pinkDeep.opacity(0.75))
+                .foregroundStyle(Theme.ink.opacity(0.72))   // 与文字同色（原来用 pinkDeep 在粉底上几乎看不见）
+                .frame(width: 9, alignment: .leading)      // 固定标记宽度 → 悬挂缩进对齐
             Text(text)
                 .font(.system(size: 9.5))
                 .foregroundStyle(Theme.ink.opacity(0.72))
