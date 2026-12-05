@@ -103,6 +103,9 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var running = false
     @Published var mirroringOverUSB = false       // 本次投屏走的是有线还是无线
+    /// 手机当前的 USB 用途，例如 "ptp,adb,hdb"（传照片）、"mtp,adb"（传文件）、"hdb"（仅充电）
+    @Published var usbConfig = ""
+    private var lastUSBConfigAt = Date.distantPast
     private var stopRequested = false           // 是否由用户主动停止
     private var lastRunSerial = ""              // 本次投屏用的地址，意外中断时用来重连
     @Published var hint = "初始化中…"
@@ -252,6 +255,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 self.pruneStaleAdbEntries(list)
+                self.refreshUSBConfig(list)
                 self.trackUSBOnBus()
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
@@ -397,6 +401,51 @@ final class AppModel: ObservableObject {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// 当前是否"仅充电"模式：既没有 mtp 也没有 ptp 就算
+    var isChargeOnlyUSB: Bool {
+        guard !usbConfig.isEmpty else { return false }   // 读不到就不判，避免误伤
+        let c = usbConfig.lowercased()
+        return !c.contains("mtp") && !c.contains("ptp")
+    }
+
+    private func usbModeLabelText(_ config: String) -> String {
+        let c = config.lowercased()
+        if c.contains("ptp") { return "传照片" }
+        if c.contains("mtp") { return "传文件" }
+        return "仅充电（投屏可能不稳定）"
+    }
+
+    /// USB 用途的可读名，用于设备行展示
+    var usbModeLabel: String {
+        let c = usbConfig.lowercased()
+        if c.isEmpty { return "" }
+        if c.contains("ptp") { return "传照片" }
+        if c.contains("mtp") { return "传文件" }
+        return "仅充电"
+    }
+
+    /// 读手机的 sys.usb.config（不走扫描，直接 adb shell）；10 秒节流
+    private func refreshUSBConfig(_ list: [Device]) {
+        guard let usb = list.first(where: { $0.isUSB && $0.online }) else {
+            if !usbConfig.isEmpty { main { self.usbConfig = "" } }
+            return
+        }
+        guard Date().timeIntervalSince(lastUSBConfigAt) > 10 else { return }
+        lastUSBConfigAt = Date()
+        let serial = usb.serial
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            let r = Shell.run(self.adbBin, ["-s", serial, "shell", "getprop", "sys.usb.config"], timeout: 6)
+            let value = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.main {
+                if value != self.usbConfig, !value.isEmpty {
+                    self.append("🔋 USB 用途：\(self.usbModeLabelText(value))（\(value)）")
+                }
+                self.usbConfig = value
             }
         }
     }
