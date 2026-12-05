@@ -156,7 +156,7 @@ struct PillButtonStyle: ButtonStyle {
 
         private func bgColors(pressed: Bool) -> [Color] {
             if !isEnabled {
-                return [Color.white.opacity(0.26), Color.white.opacity(0.18)]   // 禁用：淡灰底
+                return [Color.white.opacity(0.52), Color.white.opacity(0.40)]   // 禁用：灰底再实一档
             }
             switch kind {
             case .primary, .normal, .danger:
@@ -165,7 +165,7 @@ struct PillButtonStyle: ButtonStyle {
             }
         }
         private var fg: Color {
-            if !isEnabled { return Color.primary.opacity(0.32) }                // 禁用：字也变灰
+            if !isEnabled { return Color.black.opacity(0.45) }                  // 禁用：深灰字（原 32% 白看着发白）
             switch kind {
             case .primary, .normal: return Color.black.opacity(0.86)
             case .danger:  return Theme.bad
