@@ -115,7 +115,7 @@ final class AppModel: ObservableObject {
     @Published var scanScanned = 0
     @Published var scanTotal = 254
     @Published var discovered: [DiscoveredDevice] = []
-    @Published var scanPhase = "空闲"
+    @Published var scanPhase = "暂无设备"
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
@@ -130,6 +130,12 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
+    // 无线自动重连（用户手动断开 / 投屏中 / 正在扫描时一律不做）
+    private var userDisconnected = false
+    private var reconnectAttempts = 0
+    private var reconnectInFlight = false
+    private var nextReconnectAt = Date.distantPast
+    private var reconnectGiveUp = false
     private var identifiedThisSession = Set<String>()
     private var lastLoggedHint = ""
     private var identifiedSerials = Set<String>()
@@ -239,6 +245,7 @@ final class AppModel: ObservableObject {
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
                 self.updateHint()
+                self.maybeAutoReconnect()
                 self.autoUSBIfNeeded()
             }
         }
@@ -317,6 +324,67 @@ final class AppModel: ObservableObject {
     }
 
     /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
+    /// Wi-Fi 掉线后恢复时自动把设备连回来（三道保险：不投屏时、用户没手动断、连上要验明身份）
+    private func maybeAutoReconnect() {
+        guard !demo, !running, !busy, !scanRunning else { return }
+        guard !userDisconnected, !reconnectGiveUp, !reconnectInFlight else { return }
+        guard devices.isEmpty, let rec = record, !rec.ip.isEmpty else { return }
+        guard Date() >= nextReconnectAt else { return }
+
+        let addr = "\(rec.ip):\(rec.port)"
+        reconnectInFlight = true
+        let firstTry = reconnectAttempts == 0
+        let delay: TimeInterval = firstTry ? 3.0 : 0      // 网络刚回来，给系统 3 秒
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.adbQueue.async {
+                let n = self.reconnectAttempts + 1
+                self.append("🔌 尝试自动重连 \(addr)（第 \(n) 次）")
+                _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbConnect)
+                let list = Self.adbDevices(self.adbBin)
+                let online = list.contains { $0.serial == addr && $0.online }
+                var identityOK = true
+                if online {
+                    let meta = self.fetchMeta(serial: addr)
+                    let rec = self.record
+                    let wantSN = rec?.serial_usb ?? ""
+                    let wantModel = rec?.model ?? ""
+                    if !wantSN.isEmpty, !meta.sn.isEmpty {
+                        identityOK = meta.sn == wantSN
+                    } else if !wantModel.isEmpty, !meta.model.isEmpty {
+                        identityOK = meta.model.caseInsensitiveCompare(wantModel) == .orderedSame
+                    }
+                    if identityOK { self.main { self.rememberMeta(meta, serial: meta.sn, ip: rec?.ip ?? "") } }
+                }
+                self.main {
+                    self.reconnectInFlight = false
+                    if online && identityOK {
+                        self.reconnectAttempts = 0
+                        self.append("✅ 已自动重新连上 \(addr)")
+                        self.refresh()
+                    } else if online && !identityOK {
+                        // IP 被别的设备占了：立刻断开，别停在那儿
+                        self.adbQueue.async { _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: 5) }
+                        self.reconnectGiveUp = true
+                        self.append("⚠️ \(addr) 已连上但不是上次那台设备，已断开（可能 IP 被别的手机占用）")
+                        self.hint = "上次的设备没回来：确认手机解锁并连着同一个 Wi-Fi，或点「重新探测」"
+                    } else {
+                        self.reconnectAttempts = n
+                        if n >= 5 {
+                            self.reconnectGiveUp = true
+                            self.append("❌ 自动重连放弃（已试 5 次）")
+                        } else {
+                            let backoff: [TimeInterval] = [0, 10, 30, 60, 60]
+                            let wait = backoff[min(n, backoff.count - 1)]
+                            self.nextReconnectAt = Date().addingTimeInterval(wait)
+                            self.append("…第 \(n) 次失败，\(Int(wait) ) 秒后再试")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func autoUSBIfNeeded() {
         // 投屏期间插线也不自动切：adb tcpip 会让手机上 adbd 重启，现有投屏立即断
         guard !demo, !busy, !scanRunning, !running else { return }
@@ -599,7 +667,7 @@ final class AppModel: ObservableObject {
             if let w = wirelessDevice {
                 scanPhase = "已连上 \(w.serial)"
             } else if scanPhase.hasPrefix("已连上") {
-                scanPhase = "空闲"
+                scanPhase = "暂无设备"
             }
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
@@ -813,6 +881,9 @@ final class AppModel: ObservableObject {
     }
 
     func connectWireless() {
+        userDisconnected = false
+        reconnectGiveUp = false
+        reconnectAttempts = 0
         if demo { append("🧪 DEMO：连接动作不执行（模拟设备不会真的连）"); return }
         guard let rec = record else {
             hint = "还没有记录过 IP，请插线后点「USB 插线探测」"
@@ -876,6 +947,9 @@ final class AppModel: ObservableObject {
     func disconnectWireless() {
         if demo { append("🧪 DEMO：断开动作不执行"); return }
         guard let rec = record else { return }
+        userDisconnected = true                 // 用户主动断开：不许自动连回来
+        reconnectAttempts = 0
+        reconnectGiveUp = false
         let ip = rec.ip
         let port = rec.port
         adbQueue.async { [weak self] in
@@ -941,7 +1015,7 @@ final class AppModel: ObservableObject {
         known = [:]
         prefs = Prefs()
         discovered = []
-        scanPhase = "空闲"
+        scanPhase = "暂无设备"
         targetSerial = ""
         userSelectedSerial = ""
         autoDetectedUSB = ""
