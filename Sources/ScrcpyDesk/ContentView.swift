@@ -991,7 +991,7 @@ struct ContentView: View {
         let d = m.primary
         return HStack(spacing: 8) {
             // 有线在左、无线在右；只有一种连接时只显示那一个
-            HStack(spacing: 3) {
+            HStack(spacing: 6) {          // 两个图标之间留出约一个半角空格的间距
                 if m.usb != nil {
                     Image(systemName: "cable.connector")
                         .font(.system(size: 11, weight: .semibold))
@@ -1008,7 +1008,7 @@ struct ContentView: View {
                         .foregroundStyle(Theme.bad)
                 }
             }
-            .frame(width: 30, alignment: .leading)
+            .frame(width: 34, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.displayName(for: d))
                     .font(.system(size: 12, weight: .semibold))
