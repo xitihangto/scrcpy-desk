@@ -165,7 +165,7 @@ struct PillButtonStyle: ButtonStyle {
             }
         }
         private var fg: Color {
-            if !isEnabled { return Color.black.opacity(0.45) }                  // 禁用：深灰字（原 32% 白看着发白）
+            if !isEnabled { return Color.black.opacity(0.70) }                  // 禁用：深灰字（接近正常按钮，靠底色区分）
             switch kind {
             case .primary, .normal: return Color.black.opacity(0.86)
             case .danger:  return Theme.bad
