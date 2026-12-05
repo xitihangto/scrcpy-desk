@@ -236,6 +236,9 @@ final class AppModel: ObservableObject {
                 let after = list.map { "\($0.serial):\($0.state)" }
                 self.devices = list
                 self.identifyOnline(list)
+                if self.running && after.isEmpty {
+                    self.append("⚠️ 投屏中 adb 设备列表变空（USB 也掉了）—— 此时不是 app 主动断开")
+                }
                 if before != after {
                     let names = list.map { "\(self.displayName(for: $0))(\($0.serial))" }
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
@@ -470,7 +473,9 @@ final class AppModel: ObservableObject {
     }
 
     private func performRefresh(autoScanIfMissing: Bool = false) {
-        _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
+        if !running {          // 投屏期间不碰 adb server，避免任何 transport 抖动
+            _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
+        }
         let list = pruneDeadDevices(Self.adbDevices(adbBin))
         identifyOnline(list)
         main {
@@ -855,6 +860,8 @@ final class AppModel: ObservableObject {
     }
 
     private func connectWithRetry(_ addr: String) -> Bool {
+        // kill-server 会把所有 transport（含正在用的 USB）一起断掉，投屏期间一律不做
+        guard !running else { append("⏸ 投屏进行中，跳过 adb server 重启"); return false }
         if tryAdbConnect(addr) { return true }
         append("\(addr) 第一次没连上，重启 adb server 再试…")
         _ = Shell.run(adbBin, ["kill-server"], timeout: Timeout.adbShort)
@@ -1461,7 +1468,9 @@ final class AppModel: ObservableObject {
 
     private func persist(line: String) {
         let url = logURL
-        guard let data = (line + "\n").data(using: .utf8) else { return }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        guard let data = "[\(f.string(from: Date()))] \(line)\n".data(using: .utf8) else { return }
         if let h = try? FileHandle(forWritingTo: url) {
             defer { try? h.close() }
             h.seekToEndOfFile()
