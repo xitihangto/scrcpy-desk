@@ -16,12 +16,20 @@ enum Tools {
     static var scrcpy: String { binDir.appendingPathComponent("scrcpy").path }
     static var server: String { binDir.appendingPathComponent("scrcpy-server").path }
 
+    /// 投屏窗口图标：scrcpy 支持 SCRCPY_ICON_PATH（PNG），指过去就顶掉默认的安卓机器人
+    static var icon: String? {
+        let res = (Bundle.main.resourceURL ?? URL(fileURLWithPath: "."))
+            .appendingPathComponent("icon.png")
+        return FileManager.default.fileExists(atPath: res.path) ? res.path : nil
+    }
+
     /// scrcpy 认 ADB 与 SCRCPY_SERVER_PATH 两个环境变量，这样就不依赖 PATH
     static var env: [String: String] {
         var e = ProcessInfo.processInfo.environment
         e["ADB"] = adb
         e["SCRCPY_SERVER_PATH"] = server
         e["PATH"] = binDir.path + ":" + (e["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        if let icon { e["SCRCPY_ICON_PATH"] = icon }
         return e
     }
 

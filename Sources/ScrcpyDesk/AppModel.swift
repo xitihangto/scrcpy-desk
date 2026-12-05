@@ -290,6 +290,10 @@ final class AppModel: ObservableObject {
         let stale = list.filter { dev in
             guard !dev.online, !dev.isUSB, dev.serial.contains(":") else { return false }
             let ip = String(dev.serial.split(separator: ":").first ?? "")
+            // 主机部分不是 IPv4 的一律是垃圾（例如把 USB 串号当地址连出来的 "SN:5555"）
+            let looksLikeIPv4 = ip.split(separator: ".").count == 4
+                && ip.split(separator: ".").allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
+            if !looksLikeIPv4 { return true }
             return !keepIPs.contains(ip)
         }
         guard !stale.isEmpty else { return }
@@ -1393,7 +1397,7 @@ final class AppModel: ObservableObject {
         append(unexpected ? "⚠️ 投屏意外中断（exit \(code)）：设备或 Wi-Fi 掉线"
                           : "投屏结束（exit \(code)）")
 
-        if unexpected, !lastRunSerial.isEmpty {
+        if unexpected, lastRunSerial.contains(":") {
             hint = "投屏中断（设备或 Wi-Fi 掉线），已尝试重连，可再点「启动投屏」"
             reconnectAfterDrop(lastRunSerial)
         } else {
