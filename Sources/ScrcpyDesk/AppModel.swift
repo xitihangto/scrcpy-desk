@@ -232,6 +232,9 @@ final class AppModel: ObservableObject {
                     let names = list.map { "\(self.displayName(for: $0))(\($0.serial))" }
                     self.append("🔄 设备变化：\(before.isEmpty ? "无" : before.joined(separator: ", ")) → \(names.isEmpty ? "无" : names.joined(separator: ", "))")
                 }
+                if ProcessInfo.processInfo.arguments.contains("--measure") {
+                    self.append("👥 设备 \(list.count) 台 → 合并后 \(self.mergedDevices.count) 行")
+                }
                 self.pruneStaleAdbEntries(list)
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
@@ -470,7 +473,8 @@ final class AppModel: ObservableObject {
             if groups[k] == nil { order.append(k) }
             groups[k, default: []].append(d)
         }
-        return order.map { k in
+        // 第一次归并：按设备号（SN）分组
+        var rows: [MergedDevice] = order.map { k in
             let g = groups[k] ?? []
             return MergedDevice(
                 key: k,
@@ -479,6 +483,47 @@ final class AppModel: ObservableObject {
                 other: g.first { !$0.online }
             )
         }
+
+        // 第二次归并（补漏）：刚连上无线、机型缓存里还没有它的 SN 时，上面会分成两行。
+        // 这时 adb 报的 model 字符串两端是一致的（同一个 ABR_AL00），用它兜一次：
+        // 仅当同 model 只有一个候选时才合并，避免两台同型号被错误并成一台。
+        func modelKey(_ d: Device) -> String {
+            d.model.lowercased().replacingOccurrences(of: "_", with: "-")
+        }
+        var merged: [MergedDevice] = []
+        var consumed = Set<Int>()
+        for i in rows.indices {
+            if consumed.contains(i) { continue }
+            var row = rows[i]
+            consumed.insert(i)
+            if row.wireless == nil || row.usb == nil {
+                let anchor = row.wireless ?? row.usb ?? row.other
+                let mk = anchor.map(modelKey) ?? ""
+                if !mk.isEmpty {
+                    // 找同 model、且方向互补、且唯一的那一组的行
+                    let candidates = rows.indices.filter { j in
+                        guard j != i, !consumed.contains(j) else { return false }
+                        let r = rows[j]
+                        guard let other = r.wireless ?? r.usb ?? r.other else { return false }
+                        guard modelKey(other) == mk else { return false }
+                        // 互补：一边有无线另一边有 USB
+                        return (row.wireless != nil && row.usb == nil && r.usb != nil && r.wireless == nil)
+                            || (row.usb != nil && row.wireless == nil && r.wireless != nil && r.usb == nil)
+                    }
+                    if candidates.count == 1 {
+                        let j = candidates[0]
+                        let r = rows[j]
+                        row = MergedDevice(key: row.key,
+                                           wireless: row.wireless ?? r.wireless,
+                                           usb: row.usb ?? r.usb,
+                                           other: row.other ?? r.other)
+                        consumed.insert(j)
+                    }
+                }
+            }
+            merged.append(row)
+        }
+        return merged
     }
 
     /// 「连接」可用：还没连上、有记录可连、且没在忙/投屏
@@ -1170,7 +1215,8 @@ final class AppModel: ObservableObject {
         }
         if let k = known[dev.serial] { return compose(k) }
         if let k = known.values.first(where: { $0.serial == dev.serial || $0.lastIP == ip }) { return compose(k) }
-        return dev.model.isEmpty ? dev.serial : dev.model
+        return dev.model.isEmpty ? dev.serial
+                                    : dev.model.replacingOccurrences(of: "_", with: "-")
     }
 
     /// 用缓存补全没连上的设备的展示信息
