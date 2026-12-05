@@ -23,15 +23,24 @@ else
 fi
 
 say
-say "== 更新日志"
-if grep -q "### v${PLIST_VER}" "$README"; then
-  if grep -A3 "### v${PLIST_VER}" "$README" | grep -q "（待填）"; then
+say "== 更新日志（CHANGELOG.md）"
+CHANGELOG="$ROOT/CHANGELOG.md"
+if [ ! -f "$CHANGELOG" ]; then
+  bad "缺少 CHANGELOG.md（2026-12-05 起更新日志移出 README）"
+elif grep -q "### v${PLIST_VER}" "$CHANGELOG"; then
+  if grep -A3 "### v${PLIST_VER}" "$CHANGELOG" | grep -q "（待填）"; then
     bad "v${PLIST_VER} 的更新日志还是占位符（待填）"
   else
     say "   v${PLIST_VER} 已有内容 ✓"
   fi
 else
-  bad "README 里没有 ### v${PLIST_VER} 这一节"
+  bad "CHANGELOG.md 里没有 ### v${PLIST_VER} 这一节"
+fi
+# README 里要指向它
+if grep -q "CHANGELOG.md" "$README"; then
+  say "   README 已链接 CHANGELOG ✓"
+else
+  bad "README 没有链接到 CHANGELOG.md"
 fi
 
 # 更新日志里写的是历史，不参与"当前说法"的判断
