@@ -42,6 +42,7 @@ struct DiscoveredDevice: Identifiable, Hashable {
     var serial: String
     var brand: String
     var model: String
+    var market: String = ""    // 市场名（HUAWEI P50），有就优先显示，没有回落品牌+代号
     var android: String
     var state: String          // 待验证 / device / unauthorized / 连不上
 
@@ -50,6 +51,10 @@ struct DiscoveredDevice: Identifiable, Hashable {
     var verified: Bool { state == "device" }
 
     var title: String {
+        if !market.isEmpty {
+            return market.lowercased().hasPrefix(brand.lowercased())
+                ? market : [brand, market].filter { !$0.isEmpty }.joined(separator: " ")
+        }
         let vendor = [brand, model].filter { !$0.isEmpty }.joined(separator: " ")
         if !vendor.isEmpty { return vendor }
         if !serial.isEmpty { return "序列号 \(serial)" }
@@ -619,7 +624,8 @@ final class AppModel: ObservableObject {
                 self.saveRecord(rec)
                 self.rememberMeta(meta, serial: usb.serial, ip: ip)
             }
-            self.append("📝 已记录 \(ip)（\(meta.brand) \(meta.model)）")
+            let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
+            self.append("📝 已记录 \(ip)（\(shown)）")
             self.enableTCPIP(usbSerial: usb.serial, ip: ip)
         }
     }
@@ -1070,6 +1076,7 @@ final class AppModel: ObservableObject {
             d.serial = meta.sn
             d.brand = meta.brand
             d.model = meta.model
+            d.market = meta.market
             d.android = meta.android
             main { self.rememberMeta(meta, serial: d.serial, ip: ip) }
         case "unauthorized":
