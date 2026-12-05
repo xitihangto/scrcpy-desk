@@ -960,7 +960,9 @@ struct ContentView: View {
         // 只有标题：刷新按钮已移除（状态本来就每 2 秒自动轮询，手动刷新是多余的入口）
         HStack(spacing: 8) {
             Text("控制台").font(.system(size: 13, weight: .bold))
-            if model.running { Chip(text: "投屏中", tint: Theme.accent) }
+            if model.running {
+                Chip(text: model.mirroringOverUSB ? "有线投屏中" : "无线投屏中", tint: Theme.accent)
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 44)

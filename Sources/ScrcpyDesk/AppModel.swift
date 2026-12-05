@@ -102,6 +102,7 @@ final class AppModel: ObservableObject {
     @Published var log: [String] = []
     @Published var busy = false
     @Published var running = false
+    @Published var mirroringOverUSB = false       // 本次投屏走的是有线还是无线
     private var stopRequested = false           // 是否由用户主动停止
     private var lastRunSerial = ""              // 本次投屏用的地址，意外中断时用来重连
     @Published var hint = "初始化中…"
@@ -1339,6 +1340,7 @@ final class AppModel: ObservableObject {
         if prefs.turnScreenOff { args += ["-S"] }
 
         stopRequested = false
+        mirroringOverUSB = targetDevice?.isUSB ?? false
         lastRunSerial = targetDevice?.serial ?? ""
         append("$ scrcpy \(args.joined(separator: " "))")
         let proc = StreamingProcess()
@@ -1382,6 +1384,7 @@ final class AppModel: ObservableObject {
         scrcpyProc = nil
         guard running else { return }
         running = false
+        mirroringOverUSB = false
         busy = false
 
         // exit 2 = scrcpy 发现设备断开；0 = 正常关闭，130 = Ctrl+C
