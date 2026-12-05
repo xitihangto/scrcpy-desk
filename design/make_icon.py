@@ -25,10 +25,10 @@ def font(p, s):
     except Exception: return ImageFont.load_default()
 
 def zh_font(s):
-    """优先用黑体粗，缺失时回落 Hiragino 并靠描边加粗"""
+    """黑体粗 + 描边再加粗一档（用户反馈仍偏细）"""
     if os.path.exists(ZH):
-        return font(ZH, s), 0
-    return font(ZH_FALLBACK, s), max(1, s // 60)
+        return font(ZH, s), max(2, int(s * 0.020))
+    return font(ZH_FALLBACK, s), max(2, int(s * 0.020))
 
 EN = "/System/Library/Fonts/SFNS.ttf"
 ZH = "/System/Library/Fonts/STHeiti Medium.ttc"      # 黑体-简 粗：比 Hiragino 明显更粗
