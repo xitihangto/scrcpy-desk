@@ -133,6 +133,8 @@ enum ToolbarTheme {
     static let btnBg  = Color(red: 0.925, green: 0.925, blue: 0.935)
     /// 按下略深
     static let pressBg = Color(red: 0.855, green: 0.858, blue: 0.875)
+    /// hover 描边：深灰 60%
+    static let hoverBorder = Color(red: 0.35, green: 0.36, blue: 0.39).opacity(0.60)
 
     // 特殊键：系统语义色（不是高饱和直接色值）
     static let sysGreen = Color(nsColor: .systemGreen)
@@ -151,10 +153,16 @@ private struct ToolbarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let bg: Color = configuration.isPressed
             ? ToolbarTheme.pressBg
-            : (hover ? ToolbarTheme.hoverBg : ToolbarTheme.btnBg)
+            : ToolbarTheme.btnBg
         return configuration.label
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bg)
+            )
+            .overlay(
+                // hover 时出现深灰描边（60% 透明度），不改底色以免遮住图标
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(ToolbarTheme.hoverBorder, lineWidth: 1)
+                    .opacity(hover ? 1 : 0)
             )
             .onHover { hover = $0 }
     }
@@ -328,18 +336,20 @@ final class TooltipCenter {
 
 final class ToolbarWindowController {
     private var panel: NSPanel?
-    private var hosting: NSHostingView<ToolbarPanel>?
+    private var hosting: DragHostingView<ToolbarPanel>?
 
     func show(model: AppModel) {
         if panel == nil {
-            let p = NSPanel(
+            let p = ToolbarPanelWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 260, height: 66),
-                styleMask: [.nonactivatingPanel, .fullSizeContentView, .titled],
+                styleMask: [.titled, .fullSizeContentView],
                 backing: .buffered, defer: false
             )
             p.titleVisibility = .hidden
             p.titlebarAppearsTransparent = true
-            p.isMovableByWindowBackground = true
+            // 直接用系统"背景拖动"：把 SwiftUI 内容放在一个透明 backdrop 上层，
+            // 空白处的点击会落到 backdrop（可被 performDrag 处理）
+            p.isMovableByWindowBackground = false
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             p.isOpaque = false
@@ -348,19 +358,17 @@ final class ToolbarWindowController {
             p.standardWindowButton(.closeButton)?.isHidden = true
             p.standardWindowButton(.miniaturizeButton)?.isHidden = true
             p.standardWindowButton(.zoomButton)?.isHidden = true
-            // SwiftUI 内容会吞掉鼠标事件，导致 isMovableByWindowBackground 失效。
-            // 装一个能拖动窗口的容器视图作为 contentView 的底座。
-            let base = DragMovableView()
-            base.wantsLayer = true
-            p.contentView = base
             panel = p
         }
         if let p = panel {
             // 恢复上次拖动后的位置
+            var restored = false
             if let saved = UserDefaults.standard.string(forKey: "toolbarOrigin"),
-               let pt = parsePoint(saved) {
+               let pt = parsePoint(saved), isPointVisible(pt) {
                 p.setFrameTopLeftPoint(pt)
-            } else if let main = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
+                restored = true
+            }
+            if !restored, let main = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
                 // 首次：放在主窗口右侧、顶部对齐（沿用上一稿的位置）
                 let f = main.frame
                 var x = f.maxX + 10
@@ -379,7 +387,7 @@ final class ToolbarWindowController {
         if let h = hosting {
             h.rootView = view
         } else {
-            let h = NSHostingView(rootView: view)
+            let h = DragHostingView(rootView: view)
             h.translatesAutoresizingMaskIntoConstraints = true
             h.autoresizingMask = [.width, .height]
             h.frame = panel?.contentView?.bounds ?? .zero
@@ -389,6 +397,12 @@ final class ToolbarWindowController {
         hosting?.frame = panel?.contentView?.bounds ?? .zero
         fitToContent()
         panel?.orderFrontRegardless()
+        panel?.makeKey()
+    }
+
+    /// 判断某个屏幕坐标点是否落在任一屏幕的可视范围内
+    private func isPointVisible(_ pt: NSPoint) -> Bool {
+        NSScreen.screens.contains { $0.visibleFrame.contains(pt) }
     }
 
     func fitToContent() {
@@ -423,14 +437,30 @@ final class ToolbarWindowController {
 }
 
 
-/// 底座视图：在自身（空白区）按下拖动即可移动窗口；
-/// 命中子视图（按钮）时不拦截，交给 SwiftUI 处理点击。
-/// 工具条底座：负责窗口拖动。
-/// 拖动锚点 = 工具条内任意位置（含四向箭头、按钮之间的空白、四周留白），按下即可拖动。
-final class DragMovableView: NSView {
-    override var isFlipped: Bool { true }
+
+
+/// 自定义 NSPanel：允许成为 key window（这样 isMovableByWindowBackground 才生效，
+/// 空白处按下即可拖动，不用先点一次）
+final class ToolbarPanelWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+
+/// 自定义 hosting：自己接管拖动。
+/// mouseDown 时若命中的不是按钮（即空白区），就对窗口执行 performDrag。
+/// 关键：窗口必须先成为 key（canBecomeKey 已设为 true，show() 里也调了 makeKey）。
+final class DragHostingView<Content: View>: NSHostingView<Content> {
     override func mouseDown(with event: NSEvent) {
-        TooltipCenter.shared.dismissNow()   // 拖动开始立刻收掉冒泡
-        window?.performDrag(with: event)
+        // 命中的是某个具体控件（按钮）→ 交给 SwiftUI 正常处理
+        let p = convert(event.locationInWindow, from: nil)
+        if let hit = hitTest(p), hit !== self {
+            super.mouseDown(with: event)
+            return
+        }
+        // 空白处 → 拖动窗口
+        if let w = window {
+            w.performDrag(with: event)
+        }
     }
 }
