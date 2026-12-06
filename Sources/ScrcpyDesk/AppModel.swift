@@ -782,7 +782,7 @@ final class AppModel: ObservableObject {
         } else if offlineDevice != nil {
             hint = "设备离线，点「连接」重连"
         } else {
-            hint = "已就绪 · 可投屏"          // 扫到没扫到都这么说，避免和各处"已连接"重复
+            hint = "未检测到设备，插线或点「开始探测」"   // 与 Windows 版一致：说清下一步做什么
         }
         busy = false
     }
@@ -1240,7 +1240,7 @@ final class AppModel: ObservableObject {
                 if found.isEmpty {
                     self.busy = false
                     self.refresh()
-                    self.scanPhase = "没找到带 adb 的设备"
+                    self.scanPhase = "没发现设备"
                     self.hint = "局域网里没扫到设备。确认手机已解锁、连着同一个 Wi-Fi，或改用「USB 插线探测」"
                     self.append("探测结束：0 台")
                     return
