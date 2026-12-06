@@ -132,6 +132,11 @@ final class AppModel: ObservableObject {
     @Published var wiredFallback = false      // 无线不可用 → 改走 USB 有线投屏
     @Published var wiredReason = ""
 
+    /// 快捷操作工具条（独立悬浮窗）是否可见
+    @Published var toolbarVisible = false
+    /// 工具条方向：true = 竖排，false = 横排
+    @Published var toolbarVertical = false
+
     @Published var prefs = Prefs() {
         didSet { savePrefs() }
     }
@@ -1161,12 +1166,56 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: Paths.settingsFile)
     }
 
-    func forgetRecord() {
-        if demo { record = nil; append("🧪 DEMO：已清除演示记录"); return }
-        try? FileManager.default.removeItem(at: Paths.deviceFile)
-        record = nil
-        append("已清除 IP 记录")
-        updateHint()
+    // MARK: 快捷操作（发给手机，不影响投屏视频流）
+
+    /// 当前可用于发命令的设备地址（优先无线、其次 USB、最后上次记录）
+    private var commandSerial: String? {
+        if let s = activeSerial, devices.contains(where: { $0.serial == s && $0.online }) { return s }
+        if let d = usbDevice { return d.serial }
+        if let r = record { return "\(r.ip):\(r.port)" }
+        return nil
+    }
+
+    /// 发送一个 Android 按键（input keyevent）。投屏期间安全，不触碰 adb 连接。
+    func sendKey(_ code: Int, name: String) {
+        guard let serial = commandSerial else {
+            append("⚠️ 快捷键无可用设备（\(name)）")
+            return
+        }
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            _ = Shell.run(self.adbBin, ["-s", serial, "shell", "input", "keyevent", "\(code)"],
+                          timeout: Timeout.adbShort)
+            self.main { self.append("⌨️ \(name)") }
+        }
+    }
+
+    /// 旋转屏幕（切换竖屏/横屏）
+    func toggleRotation() {
+        guard let serial = commandSerial else {
+            append("⚠️ 旋转无可用设备"); return
+        }
+        // 1=竖屏 0=横屏（自然方向）；用 auto-rotate 会更符合直觉
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            let cur = Shell.run(self.adbBin, ["-s", serial, "shell", "settings", "get", "system", "accelerometer_rotation"],
+                                timeout: Timeout.adbShort).output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cur == "1" {
+                // 关闭自动旋转，强制切到横屏
+                _ = Shell.run(self.adbBin, ["-s", serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+                              timeout: Timeout.adbShort)
+                _ = Shell.run(self.adbBin, ["-s", serial, "shell", "settings", "put", "system", "user_rotation", "1"],
+                              timeout: Timeout.adbShort)
+                self.main { self.append("🔄 已切横屏（自动旋转关）") }
+            } else {
+                let rot = Shell.run(self.adbBin, ["-s", serial, "shell", "settings", "get", "system", "user_rotation"],
+                                    timeout: Timeout.adbShort).output.trimmingCharacters(in: .whitespacesAndNewlines)
+                let next = (rot == "1") ? "0" : "1"
+                _ = Shell.run(self.adbBin, ["-s", serial, "shell", "settings", "put", "system", "user_rotation", next],
+                              timeout: Timeout.adbShort)
+                self.main { self.append(next == "1" ? "🔄 已切横屏" : "🔄 已切竖屏") }
+            }
+        }
     }
 
     // MARK: 局域网探测

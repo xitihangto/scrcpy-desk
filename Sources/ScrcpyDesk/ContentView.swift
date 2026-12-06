@@ -770,17 +770,16 @@ struct ContentView: View {
             )
     }
 
-    /// 放在关于卡外面：清除记录 / 重置 App
+    /// 放在关于卡外面：工具条开关 / 重置 App
     private var sidebarActions: some View {
         HStack(spacing: 8) {
             Button {
-                model.forgetRecord()
+                model.toolbarVisible.toggle()
             } label: {
-                Text("清除 IP 记录")
+                Text(model.toolbarVisible ? "隐藏工具条" : "显示工具条")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(PillButtonStyle(compact: true))
-            .disabled(model.record == nil)
 
             Button {
                 showResetConfirm = true

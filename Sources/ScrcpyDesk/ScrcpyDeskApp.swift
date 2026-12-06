@@ -10,6 +10,9 @@ struct ScrcpyDeskApp: App {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
                 .frame(minWidth: 1010, idealWidth: 1040, minHeight: 640, idealHeight: 700)
+                .onChange(of: model.toolbarVisible) { _ in
+                    delegate.syncToolbar(model)
+                }
                 .onAppear {
                     delegate.model = model
                     NSApp.activate(ignoringOtherApps: true)
@@ -56,6 +59,7 @@ struct ScrcpyDeskApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+    let toolbarWC = ToolbarWindowController()
 
     /// 首次启动给一个 4:3 的初始窗口（之后用户自己调过尺寸就不再干预）
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,6 +86,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
             win.setContentSize(NSSize(width: 1040, height: 700))
             win.center()
+        }
+    }
+
+    /// 与模型联动：toolbarVisible 变化时显示/隐藏独立工具条
+    func syncToolbar(_ model: AppModel) {
+        if model.toolbarVisible {
+            toolbarWC.show(model: model)
+        } else {
+            toolbarWC.hide()
         }
     }
 

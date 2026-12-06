@@ -104,7 +104,10 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 | `Alt + S` | 多任务 |
 | `Alt + P` | 电源键（熄屏 / 亮屏） |
 | `Alt + O` | 关闭 / 打开手机屏幕（不影响投屏） |
-| `Alt + ← / →` | 音量减 / 加 |
+| `Alt + ↑ / ↓` | 音量加 / 减 |
+| `Alt + ← / →` | 屏幕左旋 / 右旋 |
+| `Alt + Shift + ← / →` | 水平翻转画面 |
+| `Alt + Shift + ↑ / ↓` | 垂直翻转画面 |
 
 「保持唤醒」= `--stay-awake`，投屏期间不让手机自动锁屏；「启动即熄屏」= `-S`，连上后立刻关掉手机屏幕，画面照常传输。
 
