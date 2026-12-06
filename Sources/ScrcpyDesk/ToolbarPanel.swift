@@ -170,32 +170,6 @@ private struct ToolbarButtonStyle: ButtonStyle {
 
 // MARK: - 集中式冒泡（独立无边框窗口，永不被裁剪）
 
-/// 记录每个按钮在其窗口坐标里的位置，供 TooltipCenter 定位
-struct HoverFrameReader: NSViewRepresentable {
-    let id: String
-    func makeNSView(context: Context) -> NSView {
-        let v = TrackingView()
-        v.identifier = NSUserInterfaceItemIdentifier(id)
-        return v
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    final class TrackingView: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.post(name: .hoverFrameMaybeChanged, object: nil)
-        }
-        override func layout() {
-            super.layout()
-            NotificationCenter.default.post(name: .hoverFrameMaybeChanged, object: nil)
-        }
-    }
-}
-
-extension Notification.Name {
-    static let hoverFrameMaybeChanged = Notification.Name("hoverFrameMaybeChanged")
-}
-
 /// 记录按钮在屏幕上的矩形，供 TooltipCenter 精确避让
 struct AnchorReporter: NSViewRepresentable {
     let help: String
@@ -439,8 +413,8 @@ final class ToolbarWindowController {
 
 
 
-/// 自定义 NSPanel：允许成为 key window（这样 isMovableByWindowBackground 才生效，
-/// 空白处按下即可拖动，不用先点一次）
+/// 自定义 NSPanel：允许成为 key window（DragHostingView 里 performDrag 需要窗口是 key），
+/// 但 canBecomeMain=false 保证不抢主 App 的活跃状态（不干扰投屏键盘映射）。
 final class ToolbarPanelWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
