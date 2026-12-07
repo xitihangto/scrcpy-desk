@@ -17,12 +17,16 @@
 | **H265 编码** | ✅ 支持 | ❌ **不支持 → scrcpy 闪退**（主窗口正常，scrcpy 进程崩） |
 | **音频传输** | ✅ 传到电脑 | ❌ **传不到**（电视音频架构不支持捕获） |
 
-### 根因
+### 根因（已定位，2026-12-07）
 
 1. **H265 闪退**：Android 7.0（2016 年）电视 SoC 硬件编码器只支持 H264，
    scrcpy 强制 H265 → 电视端编码器初始化失败 → scrcpy 进程闪退。
-2. **音频传不到**：Android TV 音频架构与手机不同（走 HDMI ARC/独立音频芯片，
-   不经过 Android 音频子系统），scrcpy 的 `AudioRecord`/`REMOTE_SUBMIX` 捕获接口不可用。
+2. **音频传不到（定死，无解）**：scrcpy 音频捕获**最低要求 Android 11**
+   （`AudioPlaybackCapture` API 从 Android 11 才有）。电视是 Android 7.0，
+   系统层根本没有这个接口。实测日志：
+   `WARN: Audio disabled: it is not supported before Android 11`
+   换 `--audio-source=playback` / `output` / `mic` 都无效，属于系统版本硬限制。
+   → 唯一绕法是物理音频线（电视 3.5mm 耳机口 → 电脑麦克风口）。
 
 ### 投电视的推荐参数
 
