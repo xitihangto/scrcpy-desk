@@ -264,7 +264,7 @@ final class TooltipCenter {
         w.isOpaque = false
         w.backgroundColor = .clear
         // 必须比工具条(popUpMenu)更高，否则气泡会被工具条压住
-        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         w.ignoresMouseEvents = true
         w.hasShadow = true
         w.collectionBehavior = [.canJoinAllSpaces, .stationary]
@@ -324,7 +324,7 @@ final class ToolbarWindowController {
             // 直接用系统"背景拖动"：把 SwiftUI 内容放在一个透明 backdrop 上层，
             // 空白处的点击会落到 backdrop（可被 performDrag 处理）
             p.isMovableByWindowBackground = false
-            p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+            p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             p.isOpaque = false
             p.backgroundColor = .clear

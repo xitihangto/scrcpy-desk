@@ -988,11 +988,8 @@ struct ContentView: View {
                     mergedRow(m)
                 }
             }
-            // 记录里的地址和在线设备不一致时才提示，避免重复展示同一个 IP
-            if let rec = model.record, !model.recordIsLive {
-                RowDivider()
-                recordRow(rec)
-            }
+            // 「上次记录」行已移除：设备分组只展示当前在线的设备，
+            // "最近连接"已经体现在默认选定上，无需再单独占一行。
         }
     }
 
@@ -1058,9 +1055,12 @@ struct ContentView: View {
             if m.usb == nil && m.wireless == nil {
                 Chip(text: d.state, tint: Theme.bad, filled: false)
             }
-            if model.wirelessDevices.count > 1 && m.wireless != nil {
-                let picked = model.activeSerial == m.wireless?.serial
-                Button(picked ? "已选" : "选用") { model.choose(m.wireless!.serial) }
+            // 可投屏设备 > 1 时，每行都提供「选用」按钮（无线和纯 USB 都能选）
+            if model.selectableDevices.count > 1 {
+                let prim = m.primary
+                let primSerial = prim.serial
+                let picked = model.activeSerial == primSerial
+                Button(picked ? "已选" : "选用") { model.choose(primSerial) }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .disabled(picked)
             }
@@ -1070,31 +1070,15 @@ struct ContentView: View {
     }
 
 
-    private func recordRow(_ rec: DeviceRecord) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text("上次记录")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            Text(verbatim: "\(rec.ip):\(rec.port)")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-            Text(verbatim: "· \(rec.source == "usb" ? "USB 探测" : "连接回填") · \(rec.updated.suffix(8))")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
+
 
     /// 只有一台、已识别且已选定 → 列表收起（信息已在上面「设备」行里），需要时才展开
     private var showScanList: Bool {
         if model.scanRunning { return true }
         if model.discovered.count > 1 { return true }
         if model.discovered.contains(where: { !$0.verified }) { return true }
+        // 即使只有一台已识别的无线设备，也要展示它（局域网分组永远显示在线的 WiFi 设备）
+        if !model.discovered.isEmpty { return true }
         return false
     }
 
@@ -1166,7 +1150,8 @@ struct ContentView: View {
     }
 
     private func discoveredRow(_ dev: DiscoveredDevice) -> some View {
-        let isCurrent = model.wirelessDevice?.serial == dev.addr
+        // 绿字「当前选定」= 投屏目标就是这台局域网设备（activeSerial 匹配）
+        let isCurrent = model.activeSerial == dev.addr
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: rowIcon(dev))
                 .font(.system(size: 11, weight: .semibold))
@@ -1177,7 +1162,7 @@ struct ContentView: View {
                     Text(model.displayTitle(for: dev))
                         .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
-                    if isCurrent { Chip(text: "当前", tint: Theme.ok, filled: false) }
+                    if isCurrent { Chip(text: "当前选定", tint: Theme.ok, filled: false) }
                     if dev.state == "unauthorized" { Chip(text: "未授权", tint: Theme.warn, filled: false) }
                 }
                 Text(verbatim: dev.subtitle)
@@ -1200,19 +1185,19 @@ struct ContentView: View {
 
     @ViewBuilder
     private func rowAction(_ dev: DiscoveredDevice, isCurrent: Bool) -> some View {
-        if dev.verified {
-            Button(isCurrent ? "已选定" : "选这台") { model.select(dev) }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(isCurrent)
-        } else if dev.state == "unauthorized" {
+        // 局域网探测分组 = 纯展示，不再提供「选定」按钮；
+        // 选择统一由「设备」分组完成。
+        // 这里只保留"状态提示"和"识别重试"，不含任何选定动作。
+        if dev.state == "unauthorized" {
             Button("需授权") { }
                 .buttonStyle(PillButtonStyle(compact: true))
                 .disabled(true)
-        } else {
+        } else if !dev.verified {
             Button("重试") { model.retryIdentify(dev) }
                 .buttonStyle(PillButtonStyle(compact: true))
                 .disabled(model.busy)
         }
+        // verified 的（可用）设备：无按钮，纯展示
     }
 
     private func miniToggle(_ title: String, _ binding: Binding<Bool>) -> some View {

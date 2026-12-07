@@ -559,9 +559,12 @@ final class AppModel: ObservableObject {
         main {
             self.devices = list
             self.loadRecord()
-            // 已经连着但记录里是别的地址（旧 IP）→ 直接把记录对齐到在线那台
+            // 已经连着但记录里是别的地址（旧 IP）→ 对齐到在线那台
+            // 注意：用户明确选了 USB（activeSerial 是 SN，无冒号）时**不要覆盖**，
+            // 否则 record 被强行改成无线地址，会把局域网分组的"当前选定"绿字搞乱
             let onlineWireless = list.filter { !$0.isUSB && $0.online }
-            if onlineWireless.count == 1, let w = onlineWireless.first {
+            let userChoseUSB = !(self.activeSerial?.contains(":") ?? true)   // activeSerial 无冒号 = USB
+            if !userChoseUSB, onlineWireless.count == 1, let w = onlineWireless.first {
                 let ip = String(w.serial.split(separator: ":").first ?? "")
                 if !ip.isEmpty, self.record?.ip != ip {
                     let rec = DeviceRecord(ip: ip, port: 5555,
@@ -706,26 +709,63 @@ final class AppModel: ObservableObject {
     var wirelessDevice: Device? { wirelessDevices.first }
     var offlineDevice: Device? { devices.first { !$0.online } }
 
+
+
+    /// 可投屏的设备：无线设备 + 「纯 USB 设备」（即这台 USB 没有对应的无线在线的）
+    /// —— USB 兜底只针对"同一台设备"，不同设备的纯 USB 也应可被选择
+    var selectableDevices: [Device] {
+        // 无线设备全算
+        var list = wirelessDevices
+        // 纯 USB：这台 USB 的 SN 没有出现在任何无线设备的 SN 里，才算"独立的纯 USB"
+        for usb in devices where usb.isUSB && usb.online {
+            let usbSN = deviceKey(usb)
+            let hasWireless = wirelessDevices.contains { deviceKey($0) == usbSN }
+            if !hasWireless {
+                list.append(usb)
+            }
+        }
+        return list
+    }
+
     /// 当前生效的设备：用户手选的优先；只有一台时就是它；多台且没选则 nil
     var activeSerial: String? {
+        let cands = selectableDevices
+
+        // ① 用户手动选过、且仍在可投屏列表里 → 用它
         if !userSelectedSerial.isEmpty,
-           wirelessDevices.contains(where: { $0.serial == userSelectedSerial }) {
+           cands.contains(where: { $0.serial == userSelectedSerial }) {
             return userSelectedSerial
         }
-        if wirelessDevices.count == 1 { return wirelessDevices[0].serial }
+        // ② 只有一台可投屏 → 自动选它
+        if cands.count == 1 { return cands[0].serial }
+
+        // ③ 多台可投屏：默认选「最近一次连接/选定」的那台，**一切以 SN 为准**
+        //    （choose/select 每次刷新 record，record.serial_usb = 最晚连接那台的 SN）
+        if let rec = record, !rec.serial_usb.isEmpty {
+            for d in cands {
+                // 用设备 SN 直接比对 record.serial_usb
+                if deviceKey(d) == rec.serial_usb {
+                    return d.serial
+                }
+            }
+        }
         return nil
     }
 
     /// 多台在线但用户还没选
-    var isUndecided: Bool { wirelessDevices.count > 1 && activeSerial == nil }
+    var isUndecided: Bool { selectableDevices.count > 1 && activeSerial == nil }
 
     /// 用户手动选用某台 adb 设备
     func choose(_ serial: String) {
         userSelectedSerial = serial
         targetSerial = serial
-        let ip = String(serial.split(separator: ":").first ?? "")
-        let model = devices.first { $0.serial == serial }?.model ?? record?.model ?? ""
-        let sn = known.first { $0.value.lastIP == ip }?.key ?? record?.serial_usb ?? ""
+        let dev = devices.first { $0.serial == serial }
+        // USB 设备 serial 是 SN（无冒号），无线设备 serial 是 ip:port
+        let isUSB = dev?.isUSB ?? false
+        let sn = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
+        // 选 USB 时没有 IP（USB 不走网络），ip 置空；选无线时才填 IP
+        let ip = isUSB ? "" : String(serial.split(separator: ":").first ?? "")
+        let model = dev?.model ?? record?.model ?? ""
         let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: sn, model: model,
                                source: "manual", updated: Self.stamp())
         record = rec
@@ -735,10 +775,7 @@ final class AppModel: ObservableObject {
         if !demo { refresh() }
     }
 
-    var recordIsLive: Bool {
-        guard let rec = record, let w = wirelessDevice else { return false }
-        return w.serial == "\(rec.ip):\(rec.port)"
-    }
+
 
     /// 投屏目标：优选手选/上次那台，其次第一台无线
     var targetDevice: Device? {
@@ -758,8 +795,9 @@ final class AppModel: ObservableObject {
             }
         }
         if !scanRunning {
-            if let w = wirelessDevice {
-                scanPhase = "已连上 \(w.serial)"
+            // 探测区文案跟随「当前选定」的设备（activeSerial），与设备分组一致
+            if let cur = activeSerial {
+                scanPhase = "已连上 \(cur)"
             } else if scanPhase.hasPrefix("已连上") {
                 scanPhase = "暂无设备"
             }
