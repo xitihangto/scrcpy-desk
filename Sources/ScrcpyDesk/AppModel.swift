@@ -133,9 +133,7 @@ final class AppModel: ObservableObject {
     @Published var wiredReason = ""
 
     /// 快捷操作工具条（独立悬浮窗）是否可见
-    @Published var toolbarVisible = false
     /// 工具条方向：true = 竖排，false = 横排
-    @Published var toolbarVertical = false
 
     @Published var prefs = Prefs() {
         didSet { savePrefs() }
@@ -550,6 +548,20 @@ final class AppModel: ObservableObject {
         adbQueue.async { [weak self] in self?.performRefresh() }
     }
 
+    /// 1 号卡片的「重新探测」= 三合一总探测：
+    /// 刷新 adb 设备列表（含 USB 总线探测）+ 强制扫描局域网，相当于不重启 App 的重新初始化。
+    func redetectAll() {
+        guard !demo, ready else { return }
+        append("🔄 重新探测（设备 + 局域网 + USB）…")
+        // 先刷新设备列表（performRefresh 内含 USB 总线探测、记录对齐等）
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            self.performRefresh()
+            // 再强制扫一遍局域网（不管当前有没有在线设备）
+            self.main { self.startScan(reason: "重新探测：扫描局域网…") }
+        }
+    }
+
     private func performRefresh(autoScanIfMissing: Bool = false) {
         if !running {          // 投屏期间不碰 adb server，避免任何 transport 抖动
             _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
@@ -711,6 +723,35 @@ final class AppModel: ObservableObject {
 
 
 
+    /// 局域网分组要展示的行：**在线的无线设备** + 扫描发现的结果（按 addr 去重）
+    /// —— 在线 WiFi 设备即使没扫描过也必须显示，所以这里从 devices 派生
+    var lanRows: [DiscoveredDevice] {
+        var out: [DiscoveredDevice] = []
+        var seen = Set<String>()
+        // ① 先放进线的无线设备（转成 DiscoveredDevice 展示格式）
+        for d in wirelessDevices {
+            let ip = String(d.serial.split(separator: ":").first ?? "")
+            let port = Int(d.serial.split(separator: ":").last ?? "5555") ?? 5555
+            let k = knownInfo(for: d.serial)
+            out.append(DiscoveredDevice(
+                ip: ip, port: port,
+                serial: k?.serial ?? "",
+                brand: k?.brand ?? "",
+                model: k?.model ?? "",
+                market: k?.market ?? "",
+                android: k?.android ?? "",
+                state: "device"
+            ))
+            seen.insert(d.serial)
+        }
+        // ② 再补上扫描发现、但还没在线的（保持扫描时的顺序与状态）
+        for row in discovered where !seen.contains(row.addr) {
+            out.append(row)
+            seen.insert(row.addr)
+        }
+        return out
+    }
+
     /// 可投屏的设备：无线设备 + 「纯 USB 设备」（即这台 USB 没有对应的无线在线的）
     /// —— USB 兜底只针对"同一台设备"，不同设备的纯 USB 也应可被选择
     var selectableDevices: [Device] {
@@ -778,6 +819,14 @@ final class AppModel: ObservableObject {
 
 
     /// 投屏目标：优选手选/上次那台，其次第一台无线
+    /// 1 号卡片展示用：当前选定（即将投屏）的在线设备
+    var selectedDevice: Device? {
+        if let s = activeSerial, let d = devices.first(where: { $0.serial == s && $0.online }) {
+            return d
+        }
+        return nil
+    }
+
     var targetDevice: Device? {
         if let s = activeSerial, let d = devices.first(where: { $0.serial == s && $0.online }) { return d }
         return usbDevice

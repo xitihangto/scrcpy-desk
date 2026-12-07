@@ -9,9 +9,14 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 1010, idealWidth: 1040, minHeight: 640, idealHeight: 700)
-                .onChange(of: model.toolbarVisible) { _ in
-                    delegate.syncToolbar(model)
+                .frame(minWidth: 1010, idealWidth: 1010, minHeight: 640, idealHeight: 640)
+                // 探测结束（scanRunning true→false）后，延迟等识别机型完成，再自适应高度
+                .onChange(of: model.scanRunning) { running in
+                    guard !running else { return }
+                    // 识别机型是异步的，等它完成后再量行数
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        delegate.fitWindowToRows(model)
+                    }
                 }
                 .onAppear {
                     delegate.model = model
@@ -53,13 +58,12 @@ struct ScrcpyDeskApp: App {
         .commands {
             CommandGroup(replacing: .newItem) { }
         }
-        .defaultSize(width: 1040, height: 700)
+        .defaultSize(width: 1010, height: 640)
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
-    let toolbarWC = ToolbarWindowController()
 
     /// 首次启动给一个 4:3 的初始窗口（之后用户自己调过尺寸就不再干预）
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -69,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-                win.setContentSize(NSSize(width: 1040, height: 700))
+                win.setContentSize(NSSize(width: 1010, height: 640))
                 win.center()
             }
         }
@@ -84,19 +88,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(true, forKey: key)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-            win.setContentSize(NSSize(width: 1040, height: 700))
+            win.setContentSize(NSSize(width: 1010, height: 640))
             win.center()
         }
     }
 
-    /// 与模型联动：toolbarVisible 变化时显示/隐藏独立工具条
-    func syncToolbar(_ model: AppModel) {
-        if model.toolbarVisible {
-            toolbarWC.show(model: model)
-        } else {
-            toolbarWC.hide()
-        }
+    /// 探测结束后按设备/局域网分组的行数调整窗口高度（两分组叠加）。
+    func fitWindowToRows(_ model: AppModel) {
+        guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+        let rowH: CGFloat = 36
+        // 基准：初始窗口内容高度（含 toolbar、各组 padding、日志最小高度等所有装饰）
+        let base: CGFloat = 700
+        let extraRows = max(0, model.mergedDevices.count - 1)
+                      + max(0, model.lanRows.count - 1)
+        let target = base + CGFloat(extraRows) * rowH
+        let w = win.contentView?.bounds.width ?? 1010
+        model.append("📐 自适应高度：设备 \(model.mergedDevices.count) 行 / 局域网 \(model.lanRows.count) 行 → \(Int(target))pt")
+        win.setContentSize(NSSize(width: w, height: target))
     }
+
+
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true

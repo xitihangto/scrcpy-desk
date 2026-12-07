@@ -495,6 +495,7 @@ extension InfoRow where Trailing == EmptyView {
 struct ContentView: View {
     @ObservedObject var model: AppModel
     @State private var showResetConfirm = false
+    @State private var showShortcuts = false
     @State private var brandIconHovering = false
 
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
@@ -524,6 +525,9 @@ struct ContentView: View {
             }
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
+        }
+        .sheet(isPresented: $showShortcuts) {
+            ShortcutsSheet(model: model, isPresented: $showShortcuts)
         }
         .alert("重置 Scrcpy Desk？", isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { }
@@ -618,56 +622,97 @@ struct ContentView: View {
         }
     }
 
+    /// 1 号卡片：当前选定设备的放大具象化（不是"连接"动作，而是"即将投这个"）
     private var statusCard: some View {
-        GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
-            VStack(alignment: .leading, spacing: 9) {
+        let dev = model.selectedDevice
+        return GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
+            VStack(alignment: .leading, spacing: 8) {
+                // 顶部：状态点 + 一句话状态 + 重新探测
                 HStack(spacing: 6) {
                     StatusDot(color: statusDot)
                     Text(statusTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
+                    Button {
+                        model.redetectAll()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("重新探测")
+                        }
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .foregroundStyle(Color.black.opacity(0.85))
+                            .background(
+                                LinearGradient(colors: [Color.white.opacity(0.96), Color.white.opacity(0.88)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .hoverPop()
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Theme.plum.opacity(0.26), lineWidth: 0.8)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.busy || model.scanRunning)
                 }
-                Text(verbatim: statusAddress)
-                    .font(.system(size: model.isUndecided || model.activeSerial == nil ? 13 : 15,
-                                  weight: .bold,
-                                  design: model.isUndecided || model.activeSerial == nil ? .default : .monospaced))
-                    .foregroundStyle(model.isUndecided || model.activeSerial == nil ? Color.secondary : Color.primary)
-                    .textSelection(.enabled)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
 
-                HStack(spacing: 6) {
-                    Button("连接") { model.connectWireless() }
-                        .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                        .disabled(!model.canConnect)
-                    Button("断开") { model.disconnectWireless() }
-                        .buttonStyle(PillButtonStyle(compact: true))
-                        .disabled(!model.canDisconnect)
-                    Spacer()
+                if let d = dev {
+                    // 设备名（放大）
+                    Text(model.displayName(for: d))
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        
+                    // 详细信息：型号 · SN · Android
+                    if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
+                        Text(verbatim: [k.model, "SN \(k.serial)",
+                                        k.android.isEmpty ? "" : "Android \(k.android)"]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.80))
+                            .lineLimit(1)
+                                                }
+
+                    // 地址 + 连接方式
+                    HStack(spacing: 6) {
+                        Image(systemName: d.isUSB ? "cable.connector" : "wifi")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(verbatim: d.isUSB ? "USB 有线 · \(d.serial)" : d.serial)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+                                                }
+                    .foregroundStyle(Color.white.opacity(0.92))
+                } else {
+                    // 未选定 / 未连接
+                    Text(model.isUndecided ? "多台设备，请在下表选用" : "未连接")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                    // 占位行：保持与"有设备"时相同高度（型号/SN/Android 那行）
+                    Text("暂无型号")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                    Text("点右上角「重新探测」或插线开始")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.72))
                 }
             }
         }
     }
 
     private var statusTitle: String {
-        if model.isUndecided { return "\(model.wirelessDevices.count) 台设备在线" }
-        if model.wirelessDevice != nil { return "无线已连接" }
-        if model.wiredFallback && model.usbDevice != nil { return "无线未连接" }
-        return "未连接"
+        if model.selectedDevice != nil { return "即将投屏的设备" }
+        if model.isUndecided { return "多台设备在线" }
+        return "暂无设备"
     }
 
     /// 只有真的连着无线才显示地址；否则一律不显示旧 IP（USB 状态在下面的卡里）
-    private var statusAddress: String {
-        if model.isUndecided { return "请在右侧选用" }
-        if let s = model.activeSerial { return s }
-        return "— — —"
-    }
-
     private var statusDot: Color {
+        if model.selectedDevice != nil { return Theme.ok }
         if model.isUndecided { return Theme.warn }
-        if model.wirelessDevice != nil { return Theme.ok }
-        if model.usbDevice != nil { return Theme.warn }
-        return Theme.bad
+        return Color.white.opacity(0.55)
     }
 
     private var detectCard: some View {
@@ -679,13 +724,11 @@ struct ContentView: View {
                         .foregroundStyle(Color.white)
                     Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    if model.usbDevice != nil && model.wiredFallback {
-                        Chip(text: "有线兜底", tint: Theme.warn, filled: false)
-                    } else if model.usbDevice != nil {
+                    if model.usbDevice != nil {
                         Chip(text: "已插入", tint: Theme.mint)
                     }
                 }
-                Text("插上数据线会自动探测并切无线；也可点下面按钮手动重试。")
+                Text("插上数据线会自动探测并切无线。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
@@ -698,7 +741,6 @@ struct ContentView: View {
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.7)
                         Spacer(minLength: 0)
                     }
                 } else {
@@ -707,22 +749,6 @@ struct ContentView: View {
                         .foregroundStyle(Color.white.opacity(0.82))
                 }
 
-                if model.wiredFallback && model.usbDevice != nil {
-                    Text(model.wiredReason)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(Theme.warn)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Button {
-                    model.detectAndRecordIP()
-                } label: {
-                    Label(model.usbDevice == nil ? "请先插上数据线" : "重新探测 IP 并切无线",
-                          systemImage: "cable.connector")
-                        .labelStyle(.titleAndIcon)
-                }
-                .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                .disabled(model.busy || model.usbDevice == nil)
             }
         }
     }
@@ -736,7 +762,7 @@ struct ContentView: View {
                         .foregroundStyle(Color.white)
                     Text("当前画质")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.black.opacity(0.85))
                     Spacer()
                 }
                 HStack(spacing: 6) {
@@ -747,7 +773,7 @@ struct ContentView: View {
                 }
                 Text("在右侧「画质与参数」里调整")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.black.opacity(0.6))
             }
         }
     }
@@ -756,7 +782,7 @@ struct ContentView: View {
     private func metricPill(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .foregroundStyle(Color.black.opacity(0.82))
+            .foregroundStyle(Color.black.opacity(0.85))
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
@@ -774,9 +800,9 @@ struct ContentView: View {
     private var sidebarActions: some View {
         HStack(spacing: 8) {
             Button {
-                model.toolbarVisible.toggle()
+                showShortcuts = true
             } label: {
-                Text(model.toolbarVisible ? "隐藏工具条" : "显示工具条")
+                Text("快捷操作")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(PillButtonStyle(compact: true))
@@ -1044,7 +1070,6 @@ struct ContentView: View {
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
             if m.usb != nil {
                 Chip(text: "USB 已连接", tint: Theme.amber, filled: false)
@@ -1075,78 +1100,43 @@ struct ContentView: View {
     /// 只有一台、已识别且已选定 → 列表收起（信息已在上面「设备」行里），需要时才展开
     private var showScanList: Bool {
         if model.scanRunning { return true }
-        if model.discovered.count > 1 { return true }
-        if model.discovered.contains(where: { !$0.verified }) { return true }
-        // 即使只有一台已识别的无线设备，也要展示它（局域网分组永远显示在线的 WiFi 设备）
-        if !model.discovered.isEmpty { return true }
-        return false
+        // 只要局域网分组有内容（在线无线设备 或 扫描结果）就显示
+        return !model.lanRows.isEmpty
     }
 
     private var scanGroup: some View {
         SettingGroup(title: "局域网探测", crisp: true) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(scanDotColor)
-                    .frame(width: 6, height: 6)
-                Text(model.scanPhase)
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                    .foregroundStyle((model.scanRunning || model.wirelessDevice != nil || !model.discovered.isEmpty)
-                                     ? Color.primary : Color.secondary)
-                Spacer(minLength: 6)
-                if model.scanRunning {
+            // 纯展示：不再有「重新探测」按钮（总探测入口在 1 号卡片），
+            // 只在扫描进行中显示进度。
+            if model.scanRunning {
+                HStack {
+                    Text("扫描中…").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                     Text(verbatim: "\(model.scanScanned)/\(model.scanTotal)")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                Button(model.scanRunning ? "扫描中…"
-                       : (model.wirelessDevice != nil ? "重新探测" : "开始探测")) { model.startScan() }
-                    .buttonStyle(PillButtonStyle(compact: true))
-                    // 投屏期间禁止扫描：探测正在用的那台会干扰传输
-                    .disabled(model.scanRunning || model.busy || model.running)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
 
-            if model.scanRunning {
                 ProgressView(value: Double(model.scanScanned), total: Double(max(model.scanTotal, 1)))
                     .progressViewStyle(.linear)
                     .controlSize(.small)
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 9)
-            }
-
-            if model.scanRunning {
-            HStack(spacing: 5) {
-                Image(systemName: "lightbulb")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Theme.warn)
-                Text("探测时请保持手机亮屏并解锁：锁屏后系统会限制 Wi-Fi，容易扫不到。")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 9)
+                    .padding(.vertical, 9)
             }
 
             if showScanList {
                 RowDivider()
-                ForEach(model.discovered) { dev in
+                ForEach(model.lanRows) { dev in
                     discoveredRow(dev)
                 }
+            } else if !model.scanRunning {
+                // 初始态（无设备/重置后）：显示占位行，和设备分组的「未检测到设备」一致
+                RowDivider()
+                InfoRow(icon: "wifi.slash", tint: Theme.warn, title: "未发现在线设备", value: "")
             }
         }
-    }
-
-    private var scanDotColor: Color {
-        if model.scanRunning { return Theme.accent }
-        // 设备已连上就是绿的：首次启动时探测列表会被清理掉，不能只看列表是否为空
-        if model.wirelessDevice != nil { return Theme.ok }
-        if model.scanPhase.contains("连不上") || model.scanPhase.contains("没找到") { return Theme.warn }
-        if !model.discovered.isEmpty { return Theme.ok }
-        return Color.secondary.opacity(0.5)
     }
 
     private func discoveredRow(_ dev: DiscoveredDevice) -> some View {
@@ -1304,34 +1294,11 @@ struct ContentView: View {
             .disabled((model.devices.isEmpty || model.isUndecided) && !model.running)
             .padding(.horizontal, 2)
 
-            if model.prefs.fullscreen {
-                (Text(launchSubtitle)
-                 + Text("（全屏过程中可按 Alt+F 退出全屏）")
-                    .foregroundColor(Theme.rose))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(launchSubtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
+            // 按钮下方原有一行提示文案，已删除；不加占位，靠容器天然间距
         }
     }
 
-    private var launchSubtitle: String {
-        if model.running { return "投屏窗口独立显示，关闭它即结束" }
-        if model.isUndecided { return "多台设备，请先在「设备」里点「选用」" }
-        if let t = model.targetDevice {
-            if model.wirelessDevices.contains(where: { $0.serial == t.serial }) {
-                return "将通过无线 \(t.serial) 投屏"
-            }
-            if model.wiredFallback {
-                return "无线不可用，走 USB 有线兜底（\(t.serial)）"
-            }
-            return "将通过 USB \(t.serial) 投屏"
-        }
-        return "需要先连接设备"
-    }
+
 
     private var logGroup: some View {
         SettingGroup(title: "运行日志", fill: true, crisp: true) {
@@ -1355,5 +1322,73 @@ struct ContentView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 快捷操作弹窗（主窗口内，逻辑同 Windows 版）
+
+struct ShortcutsSheet: View {
+    @ObservedObject var model: AppModel
+    @Binding var isPresented: Bool
+
+    private struct Item: Identifiable {
+        let id = UUID()
+        let icon: String
+        let label: String
+        let key: String
+        let code: Int        // -1 = 旋转
+    }
+
+    private let items: [Item] = [
+        Item(icon: "arrow.uturn.backward", label: "返回", key: "Alt+B", code: 4),
+        Item(icon: "house", label: "回到桌面", key: "Alt+H", code: 3),
+        Item(icon: "square.stack.3d.up", label: "最近任务", key: "Alt+S", code: 187),
+        Item(icon: "rectangle.landscape.rotate", label: "旋转屏幕", key: "Alt+← / →", code: -1),
+        Item(icon: "speaker.plus", label: "音量加", key: "Alt+↑", code: 24),
+        Item(icon: "speaker.minus", label: "音量减", key: "Alt+↓", code: 25),
+    ]
+
+    private let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("快捷操作")
+                .font(.system(size: 13, weight: .bold))
+
+            LazyVGrid(columns: cols, spacing: 8) {
+                ForEach(items) { it in
+                    Button {
+                        if it.code == -1 { model.toggleRotation() }
+                        else { model.sendKey(it.code, name: it.label) }
+                        isPresented = false
+                    } label: {
+                        VStack(spacing: 4) {
+                            // 固定图标占位高度，避免不同 SF Symbol 视觉高度不一导致卡片高矮不齐
+                            Image(systemName: it.icon)
+                                .font(.system(size: 18))
+                                .frame(height: 22)
+                            Text(it.label)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(it.key)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .top)
+                        .padding(.vertical, 12)
+                        .background(Color.black.opacity(0.04))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("关闭") { isPresented = false }
+                    .buttonStyle(PillButtonStyle(compact: true))
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
     }
 }
