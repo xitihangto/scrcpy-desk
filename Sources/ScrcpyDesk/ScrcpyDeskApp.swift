@@ -9,7 +9,7 @@ struct ScrcpyDeskApp: App {
     var body: some Scene {
         WindowGroup("Scrcpy Desk") {
             ContentView(model: model)
-                .frame(minWidth: 1010, idealWidth: 1010, minHeight: 640, idealHeight: 640)
+                .frame(minWidth: 1010, idealWidth: 1010, minHeight: 638, idealHeight: 638)
                 // 探测结束（scanRunning true→false）后，延迟等识别机型完成，再自适应高度
                 .onChange(of: model.scanRunning) { running in
                     guard !running else { return }
@@ -58,7 +58,7 @@ struct ScrcpyDeskApp: App {
         .commands {
             CommandGroup(replacing: .newItem) { }
         }
-        .defaultSize(width: 1010, height: 640)
+        .defaultSize(width: 1010, height: 638)
     }
 }
 
@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-                win.setContentSize(NSSize(width: 1010, height: 640))
+                win.setContentSize(NSSize(width: 1010, height: 638))
                 win.center()
             }
         }
@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(true, forKey: key)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-            win.setContentSize(NSSize(width: 1010, height: 640))
+            win.setContentSize(NSSize(width: 1010, height: 638))
             win.center()
         }
     }
@@ -97,18 +97,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func fitWindowToRows(_ model: AppModel) {
         guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
         let rowH: CGFloat = 36
-        // 基准：初始窗口内容高度（含 toolbar、各组 padding、日志最小高度等所有装饰）
-        let base: CGFloat = 700
-        let extraRows = max(0, model.mergedDevices.count - 1)
-                      + max(0, model.lanRows.count - 1)
+        // 基准 = 初始窗口内容高度（与初始 636 一致，否则探测后会被撑高）
+        let base: CGFloat = 638
+        // 前 3 行在默认高度内；≥4 行起才增高（4 行 = 默认 + 1 行）
+        let extraRows = max(0, model.mergedDevices.count - 3)
         let target = base + CGFloat(extraRows) * rowH
         let w = win.contentView?.bounds.width ?? 1010
-        model.append("📐 自适应高度：设备 \(model.mergedDevices.count) 行 / 局域网 \(model.lanRows.count) 行 → \(Int(target))pt")
-        win.setContentSize(NSSize(width: w, height: target))
+        // 高度变化用动画平滑过渡（easeOut）
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.5
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            win.animator().setContentSize(NSSize(width: w, height: target))
+        }
     }
-
-
-
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }

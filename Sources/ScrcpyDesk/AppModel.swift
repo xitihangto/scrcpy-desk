@@ -159,6 +159,16 @@ final class AppModel: ObservableObject {
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
     private let demo = CommandLine.arguments.contains("--demo-two")
+        || CommandLine.arguments.contains("--demo-three")
+        || CommandLine.arguments.contains("--demo-four")
+        || CommandLine.arguments.contains("--demo-five")
+    /// 演示设备数：three=3 / four=4 / five=5，其他(如 demo-two)=0 走旧逻辑
+    private var demoCount: Int {
+        if CommandLine.arguments.contains("--demo-five") { return 5 }
+        if CommandLine.arguments.contains("--demo-four") { return 4 }
+        if CommandLine.arguments.contains("--demo-three") { return 3 }
+        return 0
+    }
     var isDemo: Bool { demo }
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
     private let mdns = MDNSProbe()
@@ -399,7 +409,7 @@ final class AppModel: ObservableObject {
                         self.adbQueue.async { _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: 5) }
                         self.reconnectGiveUp = true
                         self.append("⚠️ \(addr) 已连上但不是上次那台设备，已断开（可能 IP 被别的手机占用）")
-                        self.hint = "上次的设备没回来：确认手机解锁并连着同一个 Wi-Fi，或点「重新探测」"
+                        self.hint = "上次设备没回来，点「重新探测」"
                     } else {
                         self.reconnectAttempts = n
                         let backoff: [TimeInterval] = [0, 10, 30, 60, 60]
@@ -494,6 +504,37 @@ final class AppModel: ObservableObject {
     private func applyDemo() {
         version = "3.3.3"
         ready = true
+        if demoCount >= 3 {
+            // 3 台在线设备的演示——先播放"探测过程"，2.5 秒后设备才出现
+            devices = []
+            booted = false
+            scanRunning = true
+            scanScanned = 0
+            scanTotal = 0
+            scanPhase = "正在探测局域网…"
+            hint = "正在探测…"
+            append("🧪 DEMO 模式：模拟局域网探测（3 台）")
+            append("开始探测 192.168.1.0/24 的 IP…")
+            // 分阶段打印，制造"探测中"的过程感
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                self.scanPhase = "扫描 192.168.1.1 ~ 254…"
+                self.scanScanned = 80; self.scanTotal = 254
+                self.append("🌐 网段：192.168.1.0/24（以太网 192.168.1.26）")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+                guard let self else { return }
+                self.scanScanned = 180
+                self.append("发现 3 个候选，开始识别机型…")
+                self.scanPhase = "识别 3 台设备…"
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self else { return }
+                self.demoFinish(self.demoCount)
+            }
+            return
+        }
+
         devices = [
             Device(serial: "192.168.1.34:5555", state: "device", model: "ABR_AL00", isUSB: false),
             Device(serial: "192.168.1.51:5555", state: "device", model: "23013RK75C", isUSB: false)
@@ -517,6 +558,46 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// demo 探测流程结束：灌入 N 台设备，走正常"探测完成"收尾
+    private func demoFinish(_ n: Int) {
+        struct F { let sn, brand, model, android, ip, market: String }
+        let pool = [
+            F(sn: "FPP0221914004477", brand: "HUAWEI", model: "ABR-AL00", android: "12", ip: "192.168.1.34", market: "HUAWEI P50"),
+            F(sn: "8f3a2b1c", brand: "Xiaomi", model: "23013RK75C", android: "14", ip: "192.168.1.51", market: "Xiaomi 13"),
+            F(sn: "8048701117040", brand: "SHARP", model: "LCD-xxDEM6A", android: "7.0.0", ip: "192.168.1.62", market: "SHARP LCD-xxDEM6A"),
+            F(sn: "ZY22abcxyz", brand: "motorola", model: "XT2243-2", android: "13", ip: "192.168.1.73", market: "moto X40"),
+            F(sn: "R58NABCDEFG", brand: "samsung", model: "SM-S918B", android: "14", ip: "192.168.1.84", market: "Galaxy S23 Ultra"),
+        ]
+        let cnt = min(n, pool.count)
+        devices = (0..<cnt).map { i in
+            let f = pool[i]
+            return Device(serial: "\(f.ip):5555", state: "device", model: f.model, isUSB: false)
+        }
+        record = DeviceRecord(ip: pool[0].ip, port: 5555, serial_usb: pool[0].sn,
+                              model: pool[0].model, source: "scan", updated: "2026-12-07 22:45:00")
+        known = [:]
+        discovered = []
+        for i in 0..<cnt {
+            let f = pool[i]
+            known[f.sn] = KnownDevice(serial: f.sn, brand: f.brand, model: f.model,
+                                      market: f.market, android: f.android, lastIP: f.ip,
+                                      lastSeen: "2026-12-07 22:45:00")
+            discovered.append(DiscoveredDevice(ip: f.ip, port: 5555, serial: f.sn,
+                                               brand: f.brand, model: f.model, android: f.android, state: "device"))
+        }
+        scanRunning = false
+        scanScanned = 254
+        scanTotal = 254
+        booted = true
+        targetSerial = ""
+        userSelectedSerial = ""
+        scanPhase = "发现 \(cnt) 台，请在列表里选用"
+        hint = "\(cnt) 台在线，请选一台"
+        for i in 0..<cnt { append("✅ 已识别 \(pool[i].market)") }
+        updateHint()
+    }
+
+
     private func applyDemoScanFinished() {
         scanRunning = false
         scanScanned = scanTotal
@@ -531,7 +612,7 @@ final class AppModel: ObservableObject {
         targetSerial = ""
         userSelectedSerial = ""
         scanPhase = "发现 2 台，请在列表里选用"
-        hint = "发现 2 台 adb 设备，不会自动连，请点「选这台」"
+        hint = "发现多台设备，请点「选用」"
         busy = false
     }
 
@@ -888,7 +969,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard let usb = usbDevice else {
-            hint = "没看到 USB 设备。请先插上数据线，并确认手机上「允许 USB 调试」已点确定"
+            hint = "没看到 USB 设备，请插线并允许调试"
             return
         }
         busy = true
@@ -1004,7 +1085,7 @@ final class AppModel: ObservableObject {
             if ok {
                 self.wiredFallback = false
                 self.wiredReason = ""
-                self.hint = "已切换到无线 \(ip):5555，现在可以拔掉数据线"
+                self.hint = "已切到无线 \(ip)，可以拔线了"
             }
             self.busy = false
             self.refresh()
@@ -1075,7 +1156,7 @@ final class AppModel: ObservableObject {
         reconnectAttempts = 0
         if demo { append("🧪 DEMO：连接动作不执行（模拟设备不会真的连）"); return }
         guard let rec = record else {
-            hint = "还没有记录过 IP，请插线后点「USB 插线探测」"
+            hint = "还没有记录，请先插线"
             return
         }
         busy = true
@@ -1322,7 +1403,7 @@ final class AppModel: ObservableObject {
         guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
         let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
         guard !prefixes.isEmpty else {
-            hint = "只找到虚拟网卡（VPN / Tailscale），没有可用的局域网；请连上 Wi-Fi"
+            hint = "只找到虚拟网卡，请连上 Wi-Fi"
             append("❌ 没有可扫描的真实局域网网卡（虚拟网卡已全部忽略）")
             booted = true
             return
@@ -1377,7 +1458,7 @@ final class AppModel: ObservableObject {
                     self.busy = false
                     self.refresh()
                     self.scanPhase = "没发现设备"
-                    self.hint = "局域网里没扫到设备。确认手机已解锁、连着同一个 Wi-Fi，或改用「USB 插线探测」"
+                    self.hint = "局域网没扫到设备，请解锁手机"
                     self.append("探测结束：0 台")
                     return
                 }
@@ -1494,7 +1575,7 @@ final class AppModel: ObservableObject {
         if ready.isEmpty {
             if !discovered.isEmpty {
                 wakeHint = true
-                hint = "扫到端口但连不上，手机可能锁屏了"
+                hint = "扫到端口但连不上，可能锁屏"
                 scanPhase = "找到设备但连不上（可能锁屏）"
                 append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
                 busy = false
@@ -1511,7 +1592,7 @@ final class AppModel: ObservableObject {
             userSelectedSerial = ""
             targetSerial = ""
             scanPhase = "发现 \(ready.count) 台，请在列表里选用"
-            hint = "发现 \(ready.count) 台 adb 设备，不会自动连，请点「选这台」"
+            hint = "发现 \(ready.count) 台，请点「选用」"
             busy = false
         }
     }
@@ -1665,7 +1746,7 @@ final class AppModel: ObservableObject {
             }
         }
         if unexpected, lastRunSerial.contains(":") {
-            hint = "投屏中断（设备或 Wi-Fi 掉线），已尝试重连，可再点「启动投屏」"
+            hint = "投屏中断，已尝试重连"
             reconnectAfterDrop(lastRunSerial)
         } else {
             updateHint()
@@ -1687,7 +1768,7 @@ final class AppModel: ObservableObject {
                     self.updateHint()
                 } else {
                     self.append("❌ 重连失败，手机可能已断网或锁屏")
-                    self.hint = "投屏中断，重连失败：确认手机解锁并连着同一 Wi-Fi"
+                    self.hint = "投屏中断，重连失败"
                 }
                 self.refresh()
             }

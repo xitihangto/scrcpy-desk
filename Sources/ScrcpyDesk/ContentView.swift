@@ -846,6 +846,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     bullet("局域网探测 + mDNS，没连也能认出是哪台")
                     bullet("品牌型号、画质参数、上次 IP 自动记住")
+                    bullet("USB 插线自动切无线，拔线后照常投")
                 }
                 .padding(.top, 1)
             }
@@ -943,7 +944,8 @@ struct ContentView: View {
             Text(model.hint)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer(minLength: 0)
             if model.busy { ProgressView().controlSize(.small) }
         }
@@ -977,14 +979,13 @@ struct ContentView: View {
             }) {
                 VStack(spacing: 9) {
                     deviceGroup
-                    scanGroup
                     qualityGroup
                     runGroup
                     logGroup.frame(minHeight: 138, maxHeight: .infinity)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 14)
+                .padding(.bottom, 15)
             }
         }
     }
@@ -1086,7 +1087,8 @@ struct ContentView: View {
                 let primSerial = prim.serial
                 let picked = model.activeSerial == primSerial
                 Button(picked ? "已选" : "选用") { model.choose(primSerial) }
-                    .buttonStyle(PillButtonStyle(compact: true))
+                    .buttonStyle(picked ? AnyButtonStyle(PickedCapsuleStyle())
+                                        : AnyButtonStyle(PillButtonStyle(compact: true)))
                     .disabled(picked)
             }
         }
@@ -1096,99 +1098,6 @@ struct ContentView: View {
 
 
 
-
-    /// 只有一台、已识别且已选定 → 列表收起（信息已在上面「设备」行里），需要时才展开
-    private var showScanList: Bool {
-        if model.scanRunning { return true }
-        // 只要局域网分组有内容（在线无线设备 或 扫描结果）就显示
-        return !model.lanRows.isEmpty
-    }
-
-    private var scanGroup: some View {
-        SettingGroup(title: "局域网探测", crisp: true) {
-            // 纯展示：不再有「重新探测」按钮（总探测入口在 1 号卡片），
-            // 只在扫描进行中显示进度。
-            if model.scanRunning {
-                HStack {
-                    Text("扫描中…").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Text(verbatim: "\(model.scanScanned)/\(model.scanTotal)")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 9)
-
-                ProgressView(value: Double(model.scanScanned), total: Double(max(model.scanTotal, 1)))
-                    .progressViewStyle(.linear)
-                    .controlSize(.small)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-            }
-
-            if showScanList {
-                RowDivider()
-                ForEach(model.lanRows) { dev in
-                    discoveredRow(dev)
-                }
-            } else if !model.scanRunning {
-                // 初始态（无设备/重置后）：显示占位行，和设备分组的「未检测到设备」一致
-                RowDivider()
-                InfoRow(icon: "wifi.slash", tint: Theme.warn, title: "未发现在线设备", value: "")
-            }
-        }
-    }
-
-    private func discoveredRow(_ dev: DiscoveredDevice) -> some View {
-        // 绿字「当前选定」= 投屏目标就是这台局域网设备（activeSerial 匹配）
-        let isCurrent = model.activeSerial == dev.addr
-        return HStack(alignment: .center, spacing: 8) {
-            Image(systemName: rowIcon(dev))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(dev.verified ? Theme.ok : Theme.warn)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(model.displayTitle(for: dev))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                    if isCurrent { Chip(text: "当前选定", tint: Theme.ok, filled: false) }
-                    if dev.state == "unauthorized" { Chip(text: "未授权", tint: Theme.warn, filled: false) }
-                }
-                Text(verbatim: dev.subtitle)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            rowAction(dev, isCurrent: isCurrent)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
-
-    private func rowIcon(_ dev: DiscoveredDevice) -> String {
-        if dev.verified { return "wifi" }
-        if dev.state == "unauthorized" { return "lock" }
-        return "wifi.exclamationmark"
-    }
-
-    @ViewBuilder
-    private func rowAction(_ dev: DiscoveredDevice, isCurrent: Bool) -> some View {
-        // 局域网探测分组 = 纯展示，不再提供「选定」按钮；
-        // 选择统一由「设备」分组完成。
-        // 这里只保留"状态提示"和"识别重试"，不含任何选定动作。
-        if dev.state == "unauthorized" {
-            Button("需授权") { }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(true)
-        } else if !dev.verified {
-            Button("重试") { model.retryIdentify(dev) }
-                .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(model.busy)
-        }
-        // verified 的（可用）设备：无按钮，纯展示
-    }
 
     private func miniToggle(_ title: String, _ binding: Binding<Bool>) -> some View {
         Button {
@@ -1266,24 +1175,6 @@ struct ContentView: View {
 
     private var runGroup: some View {
         VStack(spacing: 6) {
-            if model.wirelessDevices.count > 1 {
-                HStack(spacing: 8) {
-                    Image(systemName: "target")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                    Text("投到").font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    Picker("", selection: $model.targetSerial) {
-                        ForEach(model.wirelessDevices) { d in
-                            Text(d.serial).tag(d.serial)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 260)
-                    Spacer()
-                }
-                .padding(.horizontal, 2)
-            }
             Button {
                 if model.running { model.stopScrcpy() } else { model.startScrcpy() }
             } label: {
@@ -1358,9 +1249,9 @@ struct ShortcutsSheet: View {
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(items) { it in
                     Button {
+                        // 点按钮只发命令，不关闭弹窗（方便连续点多个）；关闭用下方「关闭」按钮
                         if it.code == -1 { model.toggleRotation() }
                         else { model.sendKey(it.code, name: it.label) }
-                        isPresented = false
                     } label: {
                         VStack(spacing: 4) {
                             // 固定图标占位高度，避免不同 SF Symbol 视觉高度不一导致卡片高矮不齐
@@ -1373,7 +1264,7 @@ struct ShortcutsSheet: View {
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .top)
+                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .center)
                         .padding(.vertical, 12)
                         .background(Color.black.opacity(0.04))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1382,13 +1273,78 @@ struct ShortcutsSheet: View {
                 }
             }
 
-            HStack {
-                Spacer()
-                Button("关闭") { isPresented = false }
-                    .buttonStyle(PillButtonStyle(compact: true))
+            // 提示文字严格居中于面板宽度（不受右侧关闭按钮影响），关闭按钮浮右侧
+            ZStack {
+                Text("此处的操作仅在投屏过程中有效")
+                    .font(.system(size: 11.5))
+                    .tracking(0.5)
+                    .foregroundStyle(Color(red: 1.0, green: 0.31, blue: 0.40))  // #ff4f66，与 Windows 一致
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("关闭") { isPresented = false }
+                        .buttonStyle(PillButtonStyle(compact: true))
+                }
             }
         }
         .padding(16)
         .frame(width: 360)
+    }
+}
+
+// MARK: - 「已选」胶囊：彩色渐变流转边框
+
+/// 类型擦除，便于在两种 ButtonStyle 间按条件切换
+struct AnyButtonStyle: ButtonStyle {
+    private let _make: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) {
+        _make = { AnyView(style.makeBody(configuration: $0)) }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        _make(configuration)
+    }
+}
+
+/// 已选设备胶囊：白底 + 一圈 1px 彩色渐变 border，渐变色绕圈流动
+struct PickedCapsuleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        PickedBody(configuration: configuration)
+    }
+
+    private struct PickedBody: View {
+        let configuration: Configuration
+        @State private var angle: Double = 0        // 边框流转角度
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .foregroundStyle(Color.black.opacity(0.80))
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.94))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            AngularGradient(
+                                gradient: Gradient(colors: [
+                                    Color(red: 0.36, green: 0.42, blue: 0.95),
+                                    Color(red: 0.90, green: 0.35, blue: 0.75),
+                                    Color(red: 0.30, green: 0.80, blue: 0.70),
+                                    Color(red: 0.36, green: 0.42, blue: 0.95),
+                                ]),
+                                center: .center,
+                                angle: .degrees(angle)
+                            ),
+                            lineWidth: 2
+                        )
+                )
+                .onAppear {
+                    withAnimation(.linear(duration: 3).repeatForever(autoreverses: false)) {
+                        angle = 360
+                    }
+                }
+        }
     }
 }
