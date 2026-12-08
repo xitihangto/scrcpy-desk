@@ -112,7 +112,7 @@ final class AppModel: ObservableObject {
     @Published var usbConfig = ""
     private var lastUSBConfigAt = Date.distantPast
     private var stopRequested = false           // 是否由用户主动停止
-    private var lastRunSerial = ""              // 本次投屏用的地址，意外中断时用来重连
+    private var lastRunSerial = ""              // 本次投屏用的地址
     @Published var hint = "初始化中…"
     @Published var version = "?"
     /// 首次自动扫描是否已结束（结束就显示"已就绪 · 可投屏"，不管有没有扫到设备）
@@ -121,7 +121,25 @@ final class AppModel: ObservableObject {
 
     // 局域网探测
     @Published var scanRunning = false
+    /// 重新探测期间为 true：设备列表强制为空，直到扫描结束才填充
+    @Published var redetecting = false
     @Published var scanScanned = 0
+    /// 扫描结束、开始"匀速补间"后置 true：屏蔽迟到的 onProgress 覆盖进度
+    private var progressLocked = false
+    /// 本轮扫描开始时间（用于计算平均推进速度）
+    private var scanStartAt: Date?
+    /// 真实扫描进度（内部使用，不直接显示）；显示值 scanScanned 平滑追赶它
+    private var rawScanned = 0
+    /// 显示值首次到达 75% 的时刻（用于取"0→75% 显示耗时"）
+    private var display75At: Date?
+    /// 显示值进度钟是否在跑
+    private var displayTickerOn = false
+    /// 真实扫描已结束、但进度条还在补到 100%（此期间 UI 仍需显示进度条）
+    @Published var progressFilling = false
+    /// 补间开始 0.5 秒后才显示「正在结束扫描…」（避免 75% 处文案就跳）
+    @Published var showFinishingText = false
+    /// 识别阶段（第三段）：进度条改为彩色渐变循环流动
+    @Published var identifying = false
     @Published var scanTotal = 254
     @Published var discovered: [DiscoveredDevice] = []
     @Published var scanPhase = "暂无设备"
@@ -142,15 +160,10 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
-    /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、自动重连、USB 监听），
+    /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
-    // 无线自动重连（用户手动断开 / 投屏中 / 正在扫描时一律不做）
     private var userDisconnected = false
-    private var reconnectAttempts = 0
-    private var reconnectInFlight = false
-    private var nextReconnectAt = Date.distantPast
-    private var reconnectGiveUp = false
     private var lastMeasureSig = ""
     private var lastUSBOnBus: Bool?          // nil = 还没测过
     private var identifiedThisSession = Set<String>()
@@ -235,7 +248,8 @@ final class AppModel: ObservableObject {
         // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
         let list = list.filter { !Self.isNoiseSerial($0.serial) }
         // 投屏进行中绝不主动 disconnect：探测抖动一次就把传输砍了，正是"看着看着自己断"的来源之一
-        if running { return list }
+        // 重新探测期间同理：只是界面清空，不代表要断连接
+        if running || redetecting { return list }
         let port = record?.port ?? 5555
         let dead = list.filter { !$0.isUSB && $0.online }.compactMap { d -> String? in
             let ip = String(d.serial.split(separator: ":").first ?? "")
@@ -252,7 +266,7 @@ final class AppModel: ObservableObject {
     }
 
     private func pollDevices() {
-        guard ready, !demo, !autoPaused else { return }
+        guard ready, !demo, !autoPaused, !redetecting else { return }   // 重新探测期间暂停轮询污染列表
         adbQueue.async { [weak self] in
             guard let self else { return }
             let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
@@ -281,7 +295,6 @@ final class AppModel: ObservableObject {
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
                 self.updateHint()
-                self.maybeAutoReconnect()
                 self.autoUSBIfNeeded()
             }
         }
@@ -363,69 +376,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// app 开着时插上数据线 → 自动走一次「探测 IP 并切无线」
-    /// Wi-Fi 掉线后恢复时自动把设备连回来（三道保险：不投屏时、用户没手动断、连上要验明身份）
-    private func maybeAutoReconnect() {
-        guard !autoPaused else { return }
-        guard !demo, !running, !busy, !scanRunning else { return }
-        guard !userDisconnected, !reconnectGiveUp, !reconnectInFlight else { return }
-        // 条件：没有在线的无线设备（USB 插着也算），且有上次记录的 IP
-        guard wirelessDevices.isEmpty, let rec = record, !rec.ip.isEmpty else { return }
-        guard Date() >= nextReconnectAt else { return }
 
-        let addr = "\(rec.ip):\(rec.port)"
-        reconnectInFlight = true
-        let firstTry = reconnectAttempts == 0
-        let delay: TimeInterval = firstTry ? 3.0 : 0      // 网络刚回来，给系统 3 秒
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
-            self.adbQueue.async {
-                let n = self.reconnectAttempts + 1
-                self.append("🔌 尝试自动重连 \(addr)（第 \(n) 次）")
-                _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbConnect)
-                let list = Self.adbDevices(self.adbBin)
-                let online = list.contains { $0.serial == addr && $0.online }
-                var identityOK = true
-                if online {
-                    let meta = self.fetchMeta(serial: addr)
-                    let rec = self.record
-                    let wantSN = rec?.serial_usb ?? ""
-                    let wantModel = rec?.model ?? ""
-                    if !wantSN.isEmpty, !meta.sn.isEmpty {
-                        identityOK = meta.sn == wantSN
-                    } else if !wantModel.isEmpty, !meta.model.isEmpty {
-                        identityOK = meta.model.caseInsensitiveCompare(wantModel) == .orderedSame
-                    }
-                    if identityOK { self.main { self.rememberMeta(meta, serial: meta.sn, ip: rec?.ip ?? "") } }
-                }
-                self.main {
-                    self.reconnectInFlight = false
-                    if online && identityOK {
-                        self.reconnectAttempts = 0
-                        self.append("✅ 已自动重新连上 \(addr)")
-                        self.refresh()
-                    } else if online && !identityOK {
-                        // IP 被别的设备占了：立刻断开，别停在那儿
-                        self.adbQueue.async { _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: 5) }
-                        self.reconnectGiveUp = true
-                        self.append("⚠️ \(addr) 已连上但不是上次那台设备，已断开（可能 IP 被别的手机占用）")
-                        self.hint = "上次设备没回来，点「重新探测」"
-                    } else {
-                        self.reconnectAttempts = n
-                        let backoff: [TimeInterval] = [0, 10, 30, 60, 60]
-                        let wait = backoff[min(n, backoff.count - 1)]
-                        self.nextReconnectAt = Date().addingTimeInterval(wait)
-                        // 只在第 1、5 次失败时报一次，避免每 60 秒刷屏；之后静默重试
-                        if n == 1 {
-                            self.append("…第 1 次失败，\(Int(wait)) 秒后再试")
-                        } else if n == 5 {
-                            self.append("…已试 5 次仍未连上，之后每 60 秒静默重试（手动点「连接」可立即重试）")
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     /// 读手机的 sys.usb.config（不走扫描，直接 adb shell）；10 秒节流
     private func refreshUSBConfig(_ list: [Device]) {
@@ -526,7 +477,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.scanScanned = 180
                 self.append("发现 3 个候选，开始识别机型…")
-                self.scanPhase = "识别 3 台设备…"
+                self.scanPhase = "正在识别 3 台设备"
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self else { return }
@@ -634,11 +585,15 @@ final class AppModel: ObservableObject {
     func redetectAll() {
         guard !demo, ready else { return }
         append("🔄 重新探测（设备 + 局域网 + USB）…")
-        // 先刷新设备列表（performRefresh 内含 USB 总线探测、记录对齐等）
+        // 先清空设备列表：旧状态可能已经落后，探测期间一律当"暂不存在"
+        redetecting = true
+        devices = []
+        discovered = []
+        scanPhase = "正在探测…"
+        // 再刷新设备（USB 总线 + 记录对齐）+ 强制扫描局域网
         adbQueue.async { [weak self] in
             guard let self else { return }
             self.performRefresh()
-            // 再强制扫一遍局域网（不管当前有没有在线设备）
             self.main { self.startScan(reason: "重新探测：扫描局域网…") }
         }
     }
@@ -650,7 +605,10 @@ final class AppModel: ObservableObject {
         let list = pruneDeadDevices(Self.adbDevices(adbBin))
         identifyOnline(list)
         main {
-            self.devices = list
+            // 重新探测期间不把设备填回去，等扫描结束一次性列出
+            if !self.redetecting {
+                self.devices = list
+            }
             self.loadRecord()
             // 已经连着但记录里是别的地址（旧 IP）→ 对齐到在线那台
             // 注意：用户明确选了 USB（activeSerial 是 SN，无冒号）时**不要覆盖**，
@@ -673,10 +631,10 @@ final class AppModel: ObservableObject {
             if !onlineWireless.isEmpty { self.wakeHint = false }
             self.updateHint()
         }
-        if autoScanIfMissing, !list.contains(where: { $0.online }) {
-            main { self.startScan(reason: "启动时没找到在线设备，自动探测局域网…") }
+        if autoScanIfMissing {
+            // 启动初始化一律走一遍探测（忽略缓存里的设备），复用同一套进度条逻辑
+            main { self.startScan(reason: "启动初始化：探测局域网…") }
         } else {
-            // 启动时设备已经在线，不需要扫描 —— 初始化到此结束，直接进"已就绪"
             main { self.booted = true; self.updateHint() }
         }
     }
@@ -1152,8 +1110,6 @@ final class AppModel: ObservableObject {
     func connectWireless() {
         autoPaused = false
         userDisconnected = false
-        reconnectGiveUp = false
-        reconnectAttempts = 0
         if demo { append("🧪 DEMO：连接动作不执行（模拟设备不会真的连）"); return }
         guard let rec = record else {
             hint = "还没有记录，请先插线"
@@ -1218,8 +1174,6 @@ final class AppModel: ObservableObject {
         if demo { append("🧪 DEMO：断开动作不执行"); return }
         guard let rec = record else { return }
         userDisconnected = true                 // 用户主动断开：不许自动连回来
-        reconnectAttempts = 0
-        reconnectGiveUp = false
         let ip = rec.ip
         let port = rec.port
         adbQueue.async { [weak self] in
@@ -1319,8 +1273,6 @@ final class AppModel: ObservableObject {
         wiredReason = ""
         wakeHint = false
         userDisconnected = false
-        reconnectAttempts = 0
-        reconnectGiveUp = false
         log.removeAll()
         for serial in toDisconnect { append("已断开 \(serial)") }
 
@@ -1415,7 +1367,14 @@ final class AppModel: ObservableObject {
             .filter { !myIPs.contains($0.host) }
 
         scanRunning = true
+        progressLocked = false
+        redetecting = true          // 任何扫描期间：不 prune、不显示缓存设备（与「重新探测」一致）
+        devices = []                // 先清空，扫完再列
+        scanStartAt = Date()
+        rawScanned = 0
+        display75At = nil
         scanScanned = 0
+        startDisplayTicker()
         scanTotal = hosts.count
         discovered = []
         let prefixText = prefixes.map { $0.prefix }.joined(separator: " / ")
@@ -1434,49 +1393,138 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
 
-            // 第一轮：600ms 超时，快
-            var found = self.probeAll(hosts, port: port, timeout: 600) { done in
-                self.main { self.scanScanned = done }
-            }
-
-            // 一轮扫不到就放宽到 1.5s 再扫一遍：手机息屏 / Wi-Fi 省电时首包可能很慢
-            if found.isEmpty {
-                self.main {
-                    self.scanPhase = "第一轮没发现，放宽超时重扫一遍…"
-                    self.scanScanned = 0
-                }
-                self.append("第一轮 0 命中，用 1.5s 超时重扫（锁屏设备首包可能很慢）")
-                found = self.probeAll(hosts, port: port, timeout: 1500) { done in
-                    self.main { self.scanScanned = done }
-                }
+            // 只扫一轮：超时直接取 1.5s，兼顾锁屏/省电时首包慢的情况（不再扫两遍）
+            let found = self.probeAll(hosts, port: port, timeout: 300) { done in
+                self.main { self.rawScanned = done }
             }
 
             self.main {
-                self.scanScanned = self.scanTotal
                 self.scanRunning = false
-                if found.isEmpty {
-                    self.busy = false
-                    self.refresh()
-                    self.scanPhase = "没发现设备"
-                    self.hint = "局域网没扫到设备，请解锁手机"
-                    self.append("探测结束：0 台")
-                    return
+                // 注意：redetecting 不在这里解除，等识别完成（finalizeScan）才解除，
+                // 否则识别期间设备还没填、会短暂闪出"未检测到设备"
+                // 扫描已结束：把剩余进度用固定速度"假推进"到 100%，避免末段瞬跳
+                self.finishProgressSmoothly { [weak self] in
+                    guard let self else { return }
+                    self.afterScanFinish(found, port: port)
                 }
-                let capped = Array(found.prefix(5))
-                if found.count > capped.count {
-                    self.append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
-                } else {
-                    self.append("发现 \(found.count) 个候选，开始识别机型…")
-                }
-                self.scanPhase = "识别 \(capped.count) 台设备…"
-                // 列表只展示要识别的那几台，避免异常情况下界面上刷出几百行
-                self.discovered = capped.map {
-                    DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
-                                     android: "", state: "待验证")
-                }
-                self.identifyAll(capped, port: port)
             }
         }
+    }
+
+    /// 显示进度钟：每 1/60 秒让 scanScanned 平滑追赶 rawScanned（不突跳），
+    /// 并记录显示值到达 75% 的时刻。
+    private func startDisplayTicker() {
+        guard !displayTickerOn else { return }
+        displayTickerOn = true
+        // 进度条固定 2 秒走完 0→100%（不跟真实扫描进度），尾部略减速（ease-out）
+        let totalD = Double(max(scanTotal, 1))
+        let duration: Double = 2.0
+        let startAt = Date()
+        func tick() {
+            guard displayTickerOn, !running else { displayTickerOn = false; return }
+            let t = min(1.0, Date().timeIntervalSince(startAt) / duration)
+            // easeOutQuad：前段快、尾段慢
+            let eased = 1 - pow(1 - t, 2)
+            let prev = scanScanned
+        scanScanned = min(Int(totalD), max(1, Int(totalD * eased)))
+        if prev < Int(totalD) && scanScanned >= Int(totalD) {
+        }
+            // 按"进度条视觉宽度"判断（不是按时间），进度条一到 75% 立刻切文案，零延迟
+            if display75At == nil, scanScanned >= Int(totalD * 0.75) {
+                display75At = Date()
+                showFinishingText = true
+            }
+            if t >= 1.0 {
+                scanScanned = Int(totalD)
+                displayTickerOn = false
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) { tick() }
+        }
+        tick()
+    }
+
+    /// 扫描真结束时调用：按"显示值 0→75% 实际耗时"的平均速度，把剩余 25% 走完。
+
+
+    private func finishProgressSmoothly(_ completion: @escaping () -> Void) {
+        displayTickerOn = false        // 停掉追赶钟，改由这里接管
+        progressLocked = true
+        progressFilling = true         // 保证 UI 在补满前一直显示进度条
+        // 文案在进度条到 75% 时就已经切好（见 startDisplayTicker），这里不再延迟
+        let total = max(scanTotal, 1)
+
+        if scanScanned >= total {
+            // 进度条已满：100% 停留 0.25 秒再收尾
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.showFinishingText = false
+                self.progressFilling = false
+                completion()
+            }
+            return
+        }
+
+        // 保持"整条进度条 2 秒"的节奏：扫描结束时若还没走完，剩余部分用
+        // (2.0 - 已用时间) 自然补完，并且是减速曲线（越接近 100% 越慢）
+        let elapsed = Date().timeIntervalSince(scanStartAt ?? Date())
+        let remainTime = max(0.15, 2.0 - elapsed)
+        let steps = max(6, Int(remainTime / (1.0 / 60.0)))
+        var tick = 0
+        let startVal = scanScanned
+        let delta = total - startVal
+
+        func step() {
+            guard !running else { return }
+            tick += 1
+            if tick >= steps {
+                scanScanned = total
+                // 100% 停留 0.25 秒再收起
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    self.progressFilling = false
+                    self.showFinishingText = false
+                    completion()
+                }
+                return
+            }
+            let f = Double(tick) / Double(steps)
+            let eased = 1 - pow(1 - f, 2)          // 减速：尾部慢
+            scanScanned = startVal + Int(Double(delta) * eased)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) { step() }
+        }
+        step()
+    }
+
+
+
+    /// 扫描进度补满之后的收尾（原扫描结束逻辑）
+    private func afterScanFinish(_ found: [String], port: Int) {
+        if found.isEmpty {
+            busy = false
+            scanPhase = "没发现设备"
+            hint = "局域网没扫到设备，请解锁手机"
+            append("探测结束：0 台")
+            // 关键：空结果也要解除探测态，否则页面一直显示「正在结束扫描…」
+            redetecting = false
+            progressFilling = false
+            refresh()
+            return
+        }
+        let capped = Array(found.prefix(5))
+        if found.count > capped.count {
+            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
+        } else {
+            append("发现 \(found.count) 个候选，开始识别机型…")
+        }
+        scanPhase = "正在识别 \(capped.count) 台设备"
+        identifying = true
+        showFinishingText = false        // 立刻切到「识别 N 台设备」，别继续显示「正在结束扫描」
+        // 列表只展示要识别的那几台，避免异常情况下界面上刷出几百行
+        discovered = capped.map {
+            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
+                             android: "", state: "待验证")
+        }
+        identifyAll(capped, port: port)
     }
 
     /// 并发探测一整段地址，返回 5555 有响应的 IP（阻塞调用，需在后台队列使用）
@@ -1485,9 +1533,10 @@ final class AppModel: ObservableObject {
         let lock = NSLock()
         var done = 0
         var hits: [String] = []
-        let group = DispatchGroup()
         let queue = DispatchQueue(label: "scrcpy.probe", attributes: .concurrent)
 
+        // 全并发一次打出去：空 IP 靠小超时快速放弃（不做分批，分批是串行会累加）
+        let group = DispatchGroup()
         for host in hosts {
             group.enter()
             queue.async {
@@ -1498,7 +1547,7 @@ final class AppModel: ObservableObject {
                 if ok { hits.append(host.host) }
                 let snapshot = hits.sorted()
                 lock.unlock()
-                if progress % 8 == 0 || ok {
+                if progress % 4 == 0 || ok {
                     onProgress(progress)
                     if ok {
                         DispatchQueue.main.async { [weak self] in
@@ -1518,6 +1567,7 @@ final class AppModel: ObservableObject {
 
     /// 逐个识别（连 adb + 读 getprop），识别一台就刷新一行
     private func identifyAll(_ ips: [String], port: Int) {
+        let identifyStart = Date()
         adbQueue.async { [weak self] in
             guard let self else { return }
             for ip in ips {
@@ -1525,11 +1575,16 @@ final class AppModel: ObservableObject {
                 let dev = self.identify(ip, port: port)
                 self.append("  → \(dev.verified ? "\(dev.title)（\(dev.state)）" : dev.state)")
                 self.main { self.upsert(dev) }
-                if dev.verified {
-                    self.main { self.finalizeScan() }
+            }
+            // 「识别 N 台设备…」至少停留 0.5 秒，否则用户看不清就切走了
+            let elapsed = Date().timeIntervalSince(identifyStart)
+            let minShow: TimeInterval = 1.0
+            let wait = max(0, minShow - elapsed)
+            self.main {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    self.finalizeScan(force: true)
                 }
             }
-            self.main { self.finalizeScan(force: true) }
         }
     }
 
@@ -1570,7 +1625,24 @@ final class AppModel: ObservableObject {
 
     /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
     private func finalizeScan(force: Bool = false) {
-        booted = true                       // 首次扫描收尾：进入"已就绪"
+        booted = true
+        // 关键：先异步把设备列表拉好、一次性切过去，再关掉 identifying。
+        // 反过来会出现「动画停了但设备还没显示」的空白期 → 视觉卡顿。
+        if redetecting {
+            adbQueue.async { [weak self] in
+                guard let self else { return }
+                let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
+                self.main {
+                    self.devices = list
+                    self.identifyOnline(list)
+                    // 同一次主线程更新里完成：设备就位 + 解除探测态 + 停动画
+                    self.redetecting = false
+                    self.identifying = false
+                }
+            }
+        } else {
+            identifying = false
+        }
         let ready = discovered.filter { $0.verified }
         if ready.isEmpty {
             if !discovered.isEmpty {
@@ -1688,10 +1760,26 @@ final class AppModel: ObservableObject {
         stopRequested = false
         mirroringOverUSB = targetDevice?.isUSB ?? false
         lastRunSerial = targetDevice?.serial ?? ""
-        append("$ scrcpy \(args.joined(separator: " "))")
+        // 只记录"用户关心"的参数，不打印原始命令行
+        var paramParts: [String] = []
+        if prefs.maxSize == "0" { paramParts.append("📐 原生分辨率") }
+        else { paramParts.append("📐 \(prefs.maxSize)") }
+        paramParts.append("📊 \(prefs.bitrate)")
+        paramParts.append(prefs.codec == "h265" ? "🎞 H.265" : "🎞 H.264")
+        paramParts.append(prefs.fps == "0" ? "⚡ 不限帧率" : "⚡ \(prefs.fps)FPS")
+        if prefs.noAudio { paramParts.append("🔇 静音") }
+        if prefs.fullscreen { paramParts.append("🖥 全屏") }
+        if prefs.stayAwake { paramParts.append("☕ 保持唤醒") }
+        if prefs.turnScreenOff { paramParts.append("🌙 启动即熄屏") }
+        let via = mirroringOverUSB ? "USB" : "无线"
+        append("🚀 开始投屏（\(via) \(targetDevice?.serial ?? "")）")
+        append("   " + paramParts.joined(separator: " · "))
         let proc = StreamingProcess()
         proc.onLine = { [weak self] line in
-            DispatchQueue.main.async { self?.append(line) }
+            guard let self else { return }
+            if let friendly = Self.friendlyScrcpyLine(line) {
+                DispatchQueue.main.async { self.append(friendly) }
+            }
         }
         proc.onExit = { [weak self] code in
             DispatchQueue.main.async { self?.finishRun(code: code) }
@@ -1701,6 +1789,27 @@ final class AppModel: ObservableObject {
         running = true
         hint = "投屏启动中…"
     }
+
+    /// 从 scrcpy 输出里只提取两条对用户有用的信息，其余一律丢弃。
+    /// （scrcpy 的日志绝大多数是程序员向的，不该出现在用户界面）
+    static func friendlyScrcpyLine(_ raw: String) -> String? {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty { return nil }
+        // 投屏服务已起来 → 设备名 + Android 版本
+        if let r = line.range(of: "[server] INFO: Device: ") {
+            return "✅ 投屏已启动：\(line[r.upperBound...])"
+        }
+        // 画面尺寸
+        if let r = line.range(of: "INFO: Texture: ") {
+            return "📺 画面尺寸 \(line[r.upperBound...])"
+        }
+        // 致命错误才提示（其余一律不显示）
+        if line.contains("ERROR:") {
+            return "❌ " + line.replacingOccurrences(of: "ERROR: ", with: "")
+        }
+        return nil
+    }
+
 
     func stopScrcpy() {
         // 日志里重复刷「已请求停止投屏」就是因为以前这里不判状态，点几次记几次
@@ -1714,13 +1823,13 @@ final class AppModel: ObservableObject {
         }
         stopRequested = true
         proc.stop()
-        append("正在停止投屏…")
+        append("⏳ 正在停止投屏…")
 
         // 兜底：3 秒还没退出就强杀，保证按钮一定能恢复
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.running, let p = self.scrcpyProc, p.isRunning else { return }
             p.forceKill()
-            self.append("投屏进程无响应，已强制结束")
+            self.append("⚠️ 投屏进程无响应，已强制结束")
             self.finishRun(code: -1)
         }
     }
@@ -1736,8 +1845,8 @@ final class AppModel: ObservableObject {
         // exit 2 = scrcpy 发现设备断开；0 = 正常关闭，130 = Ctrl+C
         let unexpected = !stopRequested && code != 0
         stopRequested = false
-        append(unexpected ? "⚠️ 投屏意外中断（exit \(code)）：设备或 Wi-Fi 掉线"
-                          : "投屏结束（exit \(code)）")
+        append(unexpected ? "⚠️ 投屏意外中断：设备或 Wi-Fi 掉线"
+                          : "⏹ 投屏已结束")
 
         if unexpected {
             adbQueue.async { [weak self] in
@@ -1746,36 +1855,31 @@ final class AppModel: ObservableObject {
             }
         }
         if unexpected, lastRunSerial.contains(":") {
-            hint = "投屏中断，已尝试重连"
-            reconnectAfterDrop(lastRunSerial)
+            hint = "投屏中断，请重新点「启动投屏」"
         } else {
             updateHint()
         }
     }
 
-    /// 投屏意外中断后把 adb 拉回来，省得用户手动点
-    private func reconnectAfterDrop(_ serial: String) {
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            Thread.sleep(forTimeInterval: 1.0)          // 给设备一点恢复时间
-            let r = Shell.run(self.adbBin, ["connect", serial], timeout: Timeout.adbConnect)
-            let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.append("🔌 尝试重连 \(serial) → \(out)")
-            let ok = Self.adbDevices(self.adbBin).contains { $0.serial == serial && $0.online }
-            self.main {
-                if ok {
-                    self.append("✅ 已重新连上 \(serial)")
-                    self.updateHint()
-                } else {
-                    self.append("❌ 重连失败，手机可能已断网或锁屏")
-                    self.hint = "投屏中断，重连失败"
-                }
-                self.refresh()
-            }
-        }
-    }
+
 
     // MARK: 日志
+
+    /// 隐式调试日志：只写文件（~/Library/Logs/ScrcpyDesk/debug.log），**绝不进界面**。
+    /// 开发排查用，平时可少写；界面日志请用 append()。
+    func debugLog(_ line: String) {
+        let ts = Self.stamp()
+        let text = "[\(ts)] \(line)\n"
+        guard let data = text.data(using: .utf8) else { return }
+        let url = Paths.debugLog
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(data)
+            try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
 
     func append(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)

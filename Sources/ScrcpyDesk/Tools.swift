@@ -59,6 +59,14 @@ enum Paths {
         return dir
     }
 
+    /// ~/Library/Logs/ScrcpyDesk/debug.log —— 隐式调试日志（不进界面）
+    static var debugLog: URL {
+        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Logs/ScrcpyDesk", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("debug.log")
+    }
+
     static var deviceFile: URL { support.appendingPathComponent("device.json") }
     static var settingsFile: URL { support.appendingPathComponent("settings.json") }
 

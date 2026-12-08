@@ -507,7 +507,7 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 252)
+                .frame(width: 260)
             Rectangle()
                 .fill(Theme.hairline)
                 .frame(width: 1)
@@ -1007,16 +1007,29 @@ struct ContentView: View {
 
     private var deviceGroup: some View {
         SettingGroup(title: "设备", crisp: true) {
-            if model.devices.isEmpty {
-                InfoRow(icon: "iphone.slash", tint: Theme.bad, title: "未检测到设备", value: "")
+            if model.mergedDevices.isEmpty {
+                if model.scanRunning || model.redetecting || model.progressFilling || !model.booted {
+                    // 扫描中显示实时阶段（"发现 N 个 adb 端口…"）；补间/识别阶段统一"正在探测…"
+                    DetectingRow(text: model.showFinishingText ? "正在结束扫描" : model.scanPhase,
+                                 progress: (model.scanRunning || model.progressFilling)
+                                     ? Double(model.scanScanned) / Double(max(model.scanTotal, 1)) : nil,
+                                 indeterminate: model.identifying)
+                } else {
+                    emptyDeviceRow
+                }
             } else {
+                // 已有设备时，扫描中也在列表顶部显示进度行（真实「重新探测」能看到过程）
+                if model.scanRunning || model.progressFilling {
+                    DetectingRow(text: model.showFinishingText ? "正在结束扫描" : model.scanPhase,
+                                 progress: Double(model.scanScanned) / Double(max(model.scanTotal, 1)),
+                                 indeterminate: model.identifying)
+                    RowDivider()
+                }
                 ForEach(Array(model.mergedDevices.enumerated()), id: \.element.id) { idx, m in
                     if idx > 0 { RowDivider() }
                     mergedRow(m)
                 }
             }
-            // 「上次记录」行已移除：设备分组只展示当前在线的设备，
-            // "最近连接"已经体现在默认选定上，无需再单独占一行。
         }
     }
 
@@ -1029,6 +1042,29 @@ struct ContentView: View {
     /// 单图标时保持原来的居中风格（不要因为多出的间隔被推到左边），双图标才左对齐
     private func iconCount(for m: AppModel.MergedDevice) -> Int {
         (m.usb != nil ? 1 : 0) + (m.wireless != nil ? 1 : 0)
+    }
+
+    /// 无设备态：完全复用 mergedRow 的布局结构（图标列 + 两行文字 spacing 1 + 同样的 padding），
+    /// 只是内容换成提示语。这样和"单设备/offline"三种状态视觉完全一致。
+    private var emptyDeviceRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "iphone.slash")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.bad)
+                .frame(width: 18)          // 与 mergedRow 单图标时的 iconWidth 一致
+            VStack(alignment: .leading, spacing: 1) {
+                Text("未检测到设备")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text("插上数据线，或点右上角「重新探测」")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
@@ -1345,6 +1381,84 @@ struct PickedCapsuleStyle: ButtonStyle {
                         angle = 360
                     }
                 }
+        }
+    }
+}
+
+// MARK: - 设备分组「检测中」行
+
+/// 正在检测设备/扫描时的过渡行：旋转的进度圈 + 文字 + 动态省略号
+struct DetectingRow: View {
+    let text: String
+    var progress: Double? = nil     // 0..1，nil 表示不确定进度
+    var indeterminate = false       // true：进度条改为彩色渐变循环流动（识别阶段）
+    @State private var spin = false
+    @State private var dots = 0
+    @State private var flow: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                Circle()
+                    .trim(from: 0, to: 0.7)
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .frame(width: 14, height: 14)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+                Text(text.isEmpty ? "" : text + String(repeating: "·", count: dots))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let p = progress, !indeterminate {
+                    Text(verbatim: "\(Int(p * 100))%")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            // 进度条恒定占位（无进度时也保留 3pt 高度），避免高度跳动
+            GeometryReader { geo in
+                let p = progress ?? 0
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.accent.opacity(progress == nil && !indeterminate ? 0.06 : 0.15))
+                    if indeterminate {
+                        // 识别阶段：整条进度条是彩色渐变，色相循环流动（无百分比进度）
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.36, green: 0.42, blue: 0.95),
+                                        Color(red: 0.90, green: 0.35, blue: 0.75),
+                                        Color(red: 0.30, green: 0.80, blue: 0.70),
+                                        Color(red: 0.36, green: 0.42, blue: 0.95),
+                                    ],
+                                    startPoint: .leading, endPoint: .trailing
+                                )
+                            )
+                            .frame(width: w)
+                            .hueRotation(.degrees(flow * 360))   // 色相循环流动
+                    } else if progress != nil {
+                        Capsule().fill(Theme.accent)
+                            .frame(width: max(2, w * CGFloat(min(max(p, 0), 1))))
+                    }
+                }
+            }
+            .frame(height: 3)
+            .animation(.easeOut(duration: 0.55), value: progress ?? 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)     // +1pt 上下，补齐与"单设备行"的高度差
+        .onAppear {
+            spin = true
+            if indeterminate {
+                // 色带持续向右流动，1.6 秒一轮
+                withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
+                    flow = 1
+                }
+            }
+            Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
+                DispatchQueue.main.async { dots = (dots + 1) % 4 }
+            }
         }
     }
 }
