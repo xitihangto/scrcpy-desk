@@ -133,6 +133,7 @@ struct PillButtonStyle: ButtonStyle {
         let compact: Bool
 
         @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
 
         var body: some View {
             configuration.label
@@ -150,6 +151,10 @@ struct PillButtonStyle: ButtonStyle {
                         .strokeBorder(border, lineWidth: 1)
                 )
                 .saturation(isEnabled ? 1 : 0)
+                .onHover { inside in
+                    // 只在鼠标进出时切换；动画交给 hoverPop 的长响应曲线，避免抖动
+                    hovering = inside
+                }
                 .hoverPop()                       // 悬停外扩 1px
                 .allowsHitTesting(isEnabled)
         }
@@ -174,8 +179,10 @@ struct PillButtonStyle: ButtonStyle {
         private var border: Color {
             if !isEnabled { return Color.black.opacity(0.04) }
             switch kind {
-            case .primary, .normal: return Color.black.opacity(0.06)
-            case .danger:  return Theme.bad.opacity(0.22)
+            case .primary, .normal:
+                return Color.black.opacity(hovering ? 0.24 : 0.06)   // hover 时明显一档
+            case .danger:
+                return Theme.bad.opacity(hovering ? 0.55 : 0.22)
             }
         }
     }
@@ -724,9 +731,9 @@ struct ContentView: View {
                         .foregroundStyle(Color.white)
                     Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    if model.usbDevice != nil {
-                        Chip(text: "已插入", tint: Theme.mint)
-                    }
+                    // 胶囊恒定占位（只切透明度），避免插入/拔出时卡片高度变化
+                    Chip(text: "已插入", tint: Theme.mint)
+                        .opacity(model.usbDevice != nil ? 1 : 0)
                 }
                 Text("插上数据线会自动探测并切无线。")
                     .font(.system(size: 10.5))
@@ -947,18 +954,14 @@ struct ContentView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            if model.busy { ProgressView().controlSize(.small) }
+            // 转圈恒定占位（只切透明度），避免 busy 切换时撑高卡片导致左栏出现滚动条
+            ProgressView()
+                .controlSize(.small)
+                .opacity(model.busy ? 1 : 0)
         }
-        .padding(10)
-        .background(
-            LinearGradient(colors: [Color.white.opacity(0.32), Color.white.opacity(0.10)],
-                           startPoint: .top, endPoint: .bottom)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-        )
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        // 无边框、无背景、无描边：纯一行提示文字
     }
 
     /// 左下角状态点：初始化中为琥珀色，运行中为主色，其余（就绪）为绿色
@@ -1254,25 +1257,26 @@ struct ContentView: View {
 
 // MARK: - 快捷操作弹窗（主窗口内，逻辑同 Windows 版）
 
+/// 快捷操作按钮的数据项（顶层类型，ShortcutTile 需要引用）
+struct ShortcutsSheetItem: Identifiable {
+    let id = UUID()
+    let icon: String
+    let label: String
+    let key: String
+    let code: Int        // -1 = 旋转
+}
+
 struct ShortcutsSheet: View {
     @ObservedObject var model: AppModel
     @Binding var isPresented: Bool
 
-    private struct Item: Identifiable {
-        let id = UUID()
-        let icon: String
-        let label: String
-        let key: String
-        let code: Int        // -1 = 旋转
-    }
-
-    private let items: [Item] = [
-        Item(icon: "arrow.uturn.backward", label: "返回", key: "Alt+B", code: 4),
-        Item(icon: "house", label: "回到桌面", key: "Alt+H", code: 3),
-        Item(icon: "square.stack.3d.up", label: "最近任务", key: "Alt+S", code: 187),
-        Item(icon: "rectangle.landscape.rotate", label: "旋转屏幕", key: "Alt+← / →", code: -1),
-        Item(icon: "speaker.plus", label: "音量加", key: "Alt+↑", code: 24),
-        Item(icon: "speaker.minus", label: "音量减", key: "Alt+↓", code: 25),
+    private let items: [ShortcutsSheetItem] = [
+        ShortcutsSheetItem(icon: "arrow.uturn.backward", label: "返回", key: "Alt+B", code: 4),
+        ShortcutsSheetItem(icon: "house", label: "回到桌面", key: "Alt+H", code: 3),
+        ShortcutsSheetItem(icon: "square.stack.3d.up", label: "最近任务", key: "Alt+S", code: 187),
+        ShortcutsSheetItem(icon: "rectangle.landscape.rotate", label: "旋转屏幕", key: "Alt+← / →", code: -1),
+        ShortcutsSheetItem(icon: "speaker.plus", label: "音量加", key: "Alt+↑", code: 24),
+        ShortcutsSheetItem(icon: "speaker.minus", label: "音量减", key: "Alt+↓", code: 25),
     ]
 
     private let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
@@ -1284,28 +1288,11 @@ struct ShortcutsSheet: View {
 
             LazyVGrid(columns: cols, spacing: 8) {
                 ForEach(items) { it in
-                    Button {
+                    ShortcutTile(item: it) {
                         // 点按钮只发命令，不关闭弹窗（方便连续点多个）；关闭用下方「关闭」按钮
                         if it.code == -1 { model.toggleRotation() }
                         else { model.sendKey(it.code, name: it.label) }
-                    } label: {
-                        VStack(spacing: 4) {
-                            // 固定图标占位高度，避免不同 SF Symbol 视觉高度不一导致卡片高矮不齐
-                            Image(systemName: it.icon)
-                                .font(.system(size: 18))
-                                .frame(height: 22)
-                            Text(it.label)
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text(it.key)
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .center)
-                        .padding(.vertical, 12)
-                        .background(Color.black.opacity(0.04))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -1382,6 +1369,41 @@ struct PickedCapsuleStyle: ButtonStyle {
                     }
                 }
         }
+    }
+}
+
+// MARK: - 快捷操作按钮（hover 1px 灰边）
+
+struct ShortcutTile: View {
+    let item: ShortcutsSheetItem
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                // 固定图标占位高度，避免不同 SF Symbol 视觉高度不一导致卡片高矮不齐
+                Image(systemName: item.icon)
+                    .font(.system(size: 18))
+                    .frame(height: 22)
+                Text(item.label)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(item.key)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            // 以改版前为基准（74+12×2=98pt）取 80% ≈ 78pt：minHeight 74→54、padding 保持 12
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .center)
+            .padding(.vertical, 12)
+            .background(Color.black.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(hovering ? Color.gray.opacity(0.45) : Color.clear, lineWidth: 1)
+            )
+            .onHover { inside in hovering = inside }
+        }
+        .buttonStyle(.plain)
     }
 }
 

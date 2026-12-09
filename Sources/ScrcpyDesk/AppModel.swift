@@ -93,9 +93,9 @@ struct Prefs: Codable {
 }
 
 private enum Timeout {
-    static let adbShort: TimeInterval = 4
+    static let adbShort: TimeInterval = 2
     static let adbConnect: TimeInterval = 6
-    static let adbDevices: TimeInterval = 8
+    static let adbDevices: TimeInterval = 2
 }
 
 // MARK: - 主控制器
@@ -212,6 +212,14 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let v = Tools.scrcpyVersion()
             self.main { self.version = v }
+            // 与「重新探测」一致：启动也从零开始，先断开遗留的无线连接
+            let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
+            if !stale.isEmpty {
+                self.main { self.append("🔌 断开 \(stale.count) 个遗留的无线连接（启动初始化）") }
+                for addr in stale {
+                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                }
+            }
             self.performRefresh(autoScanIfMissing: true)
         }
         startWatching()
@@ -593,6 +601,16 @@ final class AppModel: ObservableObject {
         // 再刷新设备（USB 总线 + 记录对齐）+ 强制扫描局域网
         adbQueue.async { [weak self] in
             guard let self else { return }
+            // 关键：先断开所有无线 adb 连接，重新探测 = 从零开始。
+            // 否则 adb 里残留的旧连接会被 finalizeScan 合并进来，
+            // 出现"只扫到 1 台却显示 2 台"的不一致。
+            let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
+            if !stale.isEmpty {
+                self.append("🔌 断开 \(stale.count) 个旧的无线连接（重新探测从零开始）")
+                for addr in stale {
+                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                }
+            }
             self.performRefresh()
             self.main { self.startScan(reason: "重新探测：扫描局域网…") }
         }
@@ -1593,7 +1611,7 @@ final class AppModel: ObservableObject {
                                  android: "", state: "连不上")
         let addr = "\(ip):\(port)"
         guard LocalNetwork.portOpen(ip, port) else { d.state = "端口未开"; return d }
-        _ = Shell.run(adbBin, ["connect", addr], timeout: 3)      // 扫描阶段不复用重试，避免拖时间
+        _ = Shell.run(adbBin, ["connect", addr], timeout: 2)      // 识别阶段 2 秒足够，超了直接放弃
         let list = Self.adbDevices(adbBin)
         guard let dev = list.first(where: { $0.serial == addr }) else { return d }
         switch dev.state {
