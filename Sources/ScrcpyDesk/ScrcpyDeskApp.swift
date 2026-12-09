@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
                 win.setContentSize(NSSize(width: 1010, height: 638))
-                win.center()
+                // 只重置尺寸，不动窗口位置：居中会打断用户当前的摆放习惯
             }
         }
         // 隐藏标题栏文字（红绿灯右边那个），Dock 里的名字来自 Info.plist，不受影响
