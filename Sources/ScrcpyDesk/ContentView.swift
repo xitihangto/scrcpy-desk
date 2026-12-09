@@ -1070,6 +1070,35 @@ struct ContentView: View {
         .padding(.vertical, 8)
     }
 
+    /// 把 adb 的原始状态翻译成用户能看懂的话；认不出的统一兜底为「设备离线」
+    static func friendlyState(_ raw: String) -> String {
+        switch raw.lowercased().trimmingCharacters(in: .whitespaces) {
+        case "offline":        return "设备离线"
+        case "unauthorized":   return "未授权"
+        case "authorizing":    return "等待授权"
+        case "device":         return "在线"
+        case "connecting":     return "连接中"
+        case "rescue":         return "连接异常"
+        case "", "unknown":    return "已断开"
+        default:               return "设备离线"     // 任何脏数据都不直接显示
+        }
+    }
+
+    /// 只显示形如 IP:端口 或正常序列号的串；否则兜底，避免 adb 输出被截断后出现「adb:」这类乱码
+    static func safeSerial(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        let ipPort = s.split(separator: ":")
+        if ipPort.count == 2,
+           ipPort[0].split(separator: ".").count == 4,
+           Int(ipPort[1]) != nil { return s }
+        // 正常序列号：字母数字为主、长度 >= 4、不含异常冒号结尾
+        if s.count >= 4, !s.hasSuffix(":"), !s.hasPrefix(":"),
+           s.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }) {
+            return s
+        }
+        return "设备地址未知"
+    }
+
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
         let d = m.primary
         return HStack(spacing: 8) {
@@ -1106,7 +1135,7 @@ struct ContentView: View {
             }
             Spacer(minLength: 6)
             if let w = m.wireless {
-                Text(verbatim: w.serial)
+                Text(verbatim: Self.safeSerial(w.serial))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1118,7 +1147,7 @@ struct ContentView: View {
                 Chip(text: "WiFi 在线", tint: Theme.ok, filled: false)
             }
             if m.usb == nil && m.wireless == nil {
-                Chip(text: d.state, tint: Theme.bad, filled: false)
+                Chip(text: Self.friendlyState(d.state), tint: Theme.bad, filled: false)
             }
             // 可投屏设备 > 1 时，每行都提供「选用」按钮（无线和纯 USB 都能选）
             if model.selectableDevices.count > 1 {

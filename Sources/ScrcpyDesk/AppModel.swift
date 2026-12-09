@@ -95,7 +95,8 @@ struct Prefs: Codable {
 private enum Timeout {
     static let adbShort: TimeInterval = 2
     static let adbConnect: TimeInterval = 6
-    static let adbDevices: TimeInterval = 2
+    static let adbDevices: TimeInterval = 4      // adb devices 基础查询，太短会被截断出脏数据
+    static let adbProbe: TimeInterval = 2        // 识别阶段单台设备探测（局域网内 2 秒足够）
 }
 
 // MARK: - 主控制器
@@ -212,7 +213,24 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let v = Tools.scrcpyVersion()
             self.main { self.version = v }
-            // 与「重新探测」一致：启动也从零开始，先断开遗留的无线连接
+            // 初始化 = 重置：清空记录文件与机型缓存（只保留 log）。
+            // 记录文件只应该在"多设备选择"时起作用，单设备时一概不看。
+            self.main {
+                self.record = nil
+                self.known = [:]
+                self.userSelectedSerial = ""
+                self.targetSerial = ""
+                self.autoDetectedUSB = ""
+                self.mdnsSerials = []
+                self.wiredFallback = false
+                self.redetecting = true
+                self.devices = []
+                self.discovered = []
+                self.scanPhase = "正在探测…"
+                // 同时删掉磁盘上的记录，避免下次启动又被读回来
+                try? FileManager.default.removeItem(at: Paths.deviceFile)
+                try? FileManager.default.removeItem(at: self.knownURL)
+            }
             let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
             if !stale.isEmpty {
                 self.main { self.append("🔌 断开 \(stale.count) 个遗留的无线连接（启动初始化）") }
@@ -763,8 +781,12 @@ final class AppModel: ObservableObject {
     /// 「连接」可用：还没连上、有记录可连、且没在忙/投屏
     var canConnect: Bool {
         guard !busy, !running, !isUndecided else { return false }
-        guard record != nil else { return false }
-        return wirelessDevices.isEmpty
+        // 单设备时不需要记录文件（初始化已清空记录）；多设备才靠记录决定默认目标
+        if selectableDevices.count > 1 {
+            guard record != nil else { return false }
+        }
+        guard let d = activeSerial.map({ s in devices.first { $0.serial == s } }) ?? nil else { return false }
+        return !d.isUSB      // USB 已在连，无需再点「连接」
     }
 
     /// 「断开」可用：当前确实有无线连接，且没在投屏/忙
@@ -1017,7 +1039,7 @@ final class AppModel: ObservableObject {
                 + "getprop ro.vendor.product.display; "
                 + "getprop ro.vendor.product.marketname; "
                 + "getprop ro.product.vendor.model"
-        let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbDevices)
+        let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbProbe)
         let lines = r.output.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         func at(_ i: Int) -> String { i < lines.count ? lines[i] : "" }
@@ -1267,7 +1289,7 @@ final class AppModel: ObservableObject {
         // ② 持久化与内存全部归零（含窗口大小这类系统偏好）
         try? FileManager.default.removeItem(at: Paths.deviceFile)
         try? FileManager.default.removeItem(at: Paths.settingsFile)
-        try? FileManager.default.removeItem(at: knownURL)
+        try? FileManager.default.removeItem(at: self.knownURL)
         try? FileManager.default.removeItem(at: logURL)
         Paths.nukeSupportDir()
         if let bid = Bundle.main.bundleIdentifier {
