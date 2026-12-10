@@ -694,7 +694,7 @@ struct ContentView: View {
                     .foregroundStyle(Color.white.opacity(0.92))
                 } else {
                     // 未选定 / 未连接
-                    Text(model.isUndecided ? "多台设备，请在下表选用" : "未连接")
+                    Text(model.isUndecided ? "多台设备，请选择" : "未连接")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(Color.white.opacity(0.88))
                     // 占位行：保持与"有设备"时相同高度（型号/SN/Android 那行）
@@ -965,11 +965,12 @@ struct ContentView: View {
     }
 
     /// 左下角状态点：初始化中为琥珀色，运行中为主色，其余（就绪）为绿色
+    /// 左下角提示点：只有"已经选定一台可用设备"才是绿点，其余一律黄点。
     private var hintDotColor: Color {
         if model.running { return Theme.accent }
-        if !model.booted { return Theme.warn }
-        if model.hint.contains("锁屏") || model.hint.contains("息屏") { return Theme.warn }
-        return Theme.ok
+        // 唯一绿点条件：总参数里有一台被选中、且仍在线
+        if model.activeSerial != nil { return Theme.ok }
+        return Theme.warn
     }
 
     // MARK: 右栏
@@ -1013,7 +1014,11 @@ struct ContentView: View {
             if model.mergedDevices.isEmpty {
                 if model.scanRunning || model.redetecting || model.progressFilling || !model.booted {
                     // 扫描中显示实时阶段（"发现 N 个 adb 端口…"）；补间/识别阶段统一"正在探测…"
-                    DetectingRow(text: model.showFinishingText ? "正在结束扫描" : model.scanPhase,
+                    // 「正在结束扫描」接在前面文案后面，不覆盖它（N 要一直看得见）。
+                    // mac 的 DetectingRow 会自动追加动态点，所以这里不带省略号。
+                    DetectingRow(text: model.showFinishingText && !model.scanPhase.isEmpty
+                                       ? "\(model.scanPhase)，正在结束扫描"
+                                       : model.scanPhase,
                                  progress: (model.scanRunning || model.progressFilling)
                                      ? Double(model.scanScanned) / Double(max(model.scanTotal, 1)) : nil,
                                  indeterminate: model.identifying)
@@ -1023,7 +1028,11 @@ struct ContentView: View {
             } else {
                 // 已有设备时，扫描中也在列表顶部显示进度行（真实「重新探测」能看到过程）
                 if model.scanRunning || model.progressFilling {
-                    DetectingRow(text: model.showFinishingText ? "正在结束扫描" : model.scanPhase,
+                    // 「正在结束扫描」接在前面文案后面，不覆盖它（N 要一直看得见）。
+                    // mac 的 DetectingRow 会自动追加动态点，所以这里不带省略号。
+                    DetectingRow(text: model.showFinishingText && !model.scanPhase.isEmpty
+                                       ? "\(model.scanPhase)，正在结束扫描"
+                                       : model.scanPhase,
                                  progress: Double(model.scanScanned) / Double(max(model.scanTotal, 1)),
                                  indeterminate: model.identifying)
                     RowDivider()
@@ -1122,9 +1131,15 @@ struct ContentView: View {
             }
             .frame(width: iconWidth(for: m), alignment: iconCount(for: m) >= 2 ? .leading : .center)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.displayName(for: d))
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(model.displayName(for: d))
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    // 名字后面标一个类别小图标：电视用显示器，其余（手机/平板）用手机
+                    Image(systemName: m.isTV ? "display" : "iphone")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
                 if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
                     Text(verbatim: (k.model.isEmpty ? "" : "\(k.model) · ")
                             + "SN \(k.serial)" + (k.android.isEmpty ? "" : " · Android \(k.android)"))

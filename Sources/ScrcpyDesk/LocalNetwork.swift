@@ -16,8 +16,13 @@ enum LocalNetwork {
                                           "bridge", "tap", "tun", "gif", "stf", "p2p", "ap",
                                           "awdl", "llw", "anpi", "utun"]
 
+    /// ⚠️ 实验开关（2026-12-10）：临时放行虚拟网卡，用来复现"僵尸网段"问题。
+    /// 真删掉这里会导致 VPN/虚拟机网段把扫描污染掉，实验完必须改回 false。
+    static let bypassVirtualFilter = false
+
     static func isVirtualInterface(_ name: String) -> Bool {
-        virtualPrefixes.contains { name.hasPrefix($0) }
+        if bypassVirtualFilter { return false }
+        return virtualPrefixes.contains { name.hasPrefix($0) }
     }
 
     /// 真实硬件网口的白名单（只算这份名单里的接口）
@@ -50,11 +55,22 @@ enum LocalNetwork {
 
     /// 允许扫描的接口：硬件白名单 ∩ 非虚拟前缀
     static func isScannableInterface(_ name: String) -> Bool {
-        if allowVirtualNIC { return true }        // 仅调试/虚拟机测试用
+        if allowVirtualNIC || bypassVirtualFilter { return true }   // 实验：放行虚拟网卡
         if isVirtualInterface(name) { return false }
         let hw = hardwarePorts()
         if hw.isEmpty { return name.hasPrefix("en") }   // 命令失败时的兜底
         return hw.contains(name)
+    }
+
+    /// 从 ifaddrs 的 netmask 算出前缀长度（只处理 IPv4）
+    private static func prefixLength(_ maskPtr: UnsafeMutablePointer<sockaddr>?) -> Int {
+        guard let m = maskPtr, m.pointee.sa_family == UInt8(AF_INET) else { return 0 }
+        var sin = m.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+        let bits = UInt32(bigEndian: sin.sin_addr.s_addr)
+        var len = 0
+        var v = bits
+        while v & 0x8000_0000 != 0 { len += 1; v <<= 1 }
+        return len
     }
 
     static func lanIPv4s() -> [LanIface] {
@@ -69,9 +85,13 @@ enum LocalNetwork {
             defer { cursor = ifa.ifa_next }
             guard let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
             let flags = Int32(bitPattern: ifa.ifa_flags)
+            // ⚠️ 实验模式（bypassVirtualFilter=true）下，除 loopback 外全部放行：
+            // 含 POINTOPOINT（VPN/Tailscale 隧道）、未启用的网卡也一并放行。
             if flags & IFF_LOOPBACK != 0 { continue }
-            if flags & IFF_POINTOPOINT != 0 { continue }      // VPN / Tailscale / ppp
-            if flags & IFF_UP == 0 { continue }
+            if !bypassVirtualFilter {
+                if flags & IFF_POINTOPOINT != 0 { continue }      // VPN / Tailscale / ppp
+                if flags & IFF_UP == 0 { continue }
+            }
 
             var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
@@ -80,6 +100,10 @@ enum LocalNetwork {
             guard isLanAddress(ip) else { continue }
             let ifName = String(cString: ifa.ifa_name)
             guard isScannableInterface(ifName) else { continue }        // 只认硬件网口
+
+            // 只接受 /24 —— 大网段（/16、/8）既扫不动也几乎不会是家用/小办公网络。
+            let plen = prefixLength(ifa.ifa_netmask)
+            guard plen == 24 else { continue }
 
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,
@@ -134,7 +158,7 @@ enum LocalNetwork {
             let hit = items.remove(at: idx)
             items.insert((hit.prefix, "记录 \(hit.prefix).0/24（\(hit.label)）", hit.bind), at: 0)
         }
-        return Array(items.prefix(3))
+        return bypassVirtualFilter ? items : Array(items.prefix(3))
     }
 
     /// 192.168.1.20 -> 192.168.1
@@ -146,12 +170,16 @@ enum LocalNetwork {
 
     /// 值得投屏/扫描的局域网地址；排除 169.254 链路本地与 100.64/10（CGNAT / Tailscale）
     static func isLanAddress(_ ip: String) -> Bool {
+        // 只排除 169.254（链路本地：DHCP 失败时的自分配地址，永远不可能是真实局域网）。
+        // 10.x / 100.64-127.x 一律放行 —— 它们经常就是真实网段：
+        //   公司/校园网常用 10.x；部分宽带、校园网用 100.64/10（CGNAT）。
+        // 宁可多扫一轮，也不能因为"看起来像运营商大内网"就整个跳过真实网络。
         if ip.hasPrefix("169.254.") { return false }
         let parts = ip.split(separator: ".").compactMap { Int($0) }
         guard parts.count == 4 else { return false }
-        if parts[0] == 100 && (64...127).contains(parts[1]) { return false }
         if parts[0] == 192 && parts[1] == 168 { return true }
         if parts[0] == 10 { return true }
+        if parts[0] == 100 && (64...127).contains(parts[1]) { return true }   // CGNAT / 大内网也放过
         if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
         return false
     }

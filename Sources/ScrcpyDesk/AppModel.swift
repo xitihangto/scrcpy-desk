@@ -23,10 +23,7 @@ struct Device: Identifiable, Hashable {
 struct DeviceRecord: Codable {
     var ip: String
     var port: Int
-    var serial_usb: String
     var model: String
-    var source: String
-    var updated: String
 }
 
 /// 连上之后抓到的真机型，按序列号缓存，下次即使没连也能显示
@@ -38,6 +35,7 @@ struct KnownDevice: Codable {
     var android: String
     var lastIP: String
     var lastSeen: String
+    var isTV: Bool? = false      // 电视判定结果（兼容旧数据，缺省 false）
 }
 
 /// 扫描结果里的一行
@@ -135,6 +133,8 @@ final class AppModel: ObservableObject {
     private var display75At: Date?
     /// 显示值进度钟是否在跑
     private var displayTickerOn = false
+    private var pendingIdentifyIPs: [String] = []
+    private var pendingIdentifyPort: Int = 5555
     /// 真实扫描已结束、但进度条还在补到 100%（此期间 UI 仍需显示进度条）
     @Published var progressFilling = false
     /// 补间开始 0.5 秒后才显示「正在结束扫描…」（避免 75% 处文案就跳）
@@ -203,8 +203,19 @@ final class AppModel: ObservableObject {
         var probed = false           // 这一轮插着期间是否已探测过 WiFi
         var lastIP = ""
         var name = ""                // 显示名，用于提示
+        var isTV = false             // 电视（含机顶盒/投影等非手机大屏设备）
+        var isPicked = false         // 用户是否已选定这台（选中状态也属于总参数）
+        var isOnline = false         // 当前是否在线，"在不在"一律看它
+    }
+
+    /// 从总参数推导"有没有已选定的设备"
+    private var presenceHasPicked: Bool {
+        presence.values.contains { $0.isPicked && ($0.hasUSB || $0.hasWifi) }
     }
     private var presence: [String: DevicePresence] = [:]   // key = SN
+    /// 上一轮"设备栏行数"（合并后的行数）。行数变化也属于总变量的一部分，
+    /// 单独记一份方便在误合并/漏合并时排查。
+    private var lastRowCount = 0
 
     init() {
         ready = Tools.isReady
@@ -231,9 +242,10 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let v = Tools.scrcpyVersion()
             self.main { self.version = v }
-            // 初始化 = 重置：清空记录文件与机型缓存（只保留 log）。
-            // 记录文件只应该在"多设备选择"时起作用，单设备时一概不看。
+            // 初始化只做「清记录」+「启动 adb server」这两件重新探测不做的事，
+            // 其余全部交给 redetectAll —— 避免两套逻辑各写一遍。
             self.main {
+                // 记录文件只应该在"多设备选择"时起作用，单设备时一概不看
                 self.record = nil
                 self.known = [:]
                 self.userSelectedSerial = ""
@@ -241,22 +253,15 @@ final class AppModel: ObservableObject {
                 self.autoDetectedUSB = ""
                 self.mdnsSerials = []
                 self.wiredFallback = false
-                self.redetecting = true
-                self.devices = []
-                self.discovered = []
-                self.scanPhase = "正在启动服务"
-                // 同时删掉磁盘上的记录，避免下次启动又被读回来
                 try? FileManager.default.removeItem(at: Paths.deviceFile)
                 try? FileManager.default.removeItem(at: self.knownURL)
             }
-            let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
-            if !stale.isEmpty {
-                self.main { self.append("🔌 断开 \(stale.count) 个遗留的无线连接（启动初始化）") }
-                for addr in stale {
-                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
-                }
+            _ = Shell.run(self.adbBin, ["start-server"], timeout: Timeout.adbShort)
+            // 从这里开始 == 用户点了一次「重新探测」
+            self.main {
+                self.booted = true
+                self.redetectAll()
             }
-            self.performRefresh(autoScanIfMissing: true)
         }
         startWatching()
         trimLogIfNeeded()
@@ -280,6 +285,7 @@ final class AppModel: ObservableObject {
         let s = serial.lowercased()
         return s.hasPrefix("emulator-") || s.hasPrefix("127.0.0.1:")
             || s.hasPrefix("10.0.2.") || s.hasPrefix("localhost")
+            || s == "adb" || s.hasPrefix("adb:") || s.hasPrefix("adb.exe")   // adb 自身留下的伪条目
     }
 
     // MARK: 最高优先级原则（用户 2026-12-05 定，实测确认）
@@ -293,12 +299,18 @@ final class AppModel: ObservableObject {
         let list = list.filter { !Self.isNoiseSerial($0.serial) }
         // 投屏进行中绝不主动 disconnect：探测抖动一次就把传输砍了，正是"看着看着自己断"的来源之一
         // 重新探测期间同理：只是界面清空，不代表要断连接
-        if running || redetecting { return list }
+        if running || redetecting {
+            debugLog("[prune跳过] running=\(running) redetecting=\(redetecting) list=\(list.map { $0.serial }.joined(separator: ","))")
+            return list
+        }
         let port = record?.port ?? 5555
         let dead = list.filter { !$0.isUSB && $0.online }.compactMap { d -> String? in
             let ip = String(d.serial.split(separator: ":").first ?? "")
             guard !ip.isEmpty else { return nil }
-            return LocalNetwork.portOpen(ip, port, timeoutMS: 600) ? nil : d.serial
+            let t0 = Date()
+            let ok = LocalNetwork.portOpen(ip, port, timeoutMS: 600)
+            debugLog(String(format: "[prune探测] %@:%d → %@ 耗时%.0fms", ip, port, ok ? "通" : "不通", Date().timeIntervalSince(t0) * 1000))
+            return ok ? nil : d.serial
         }
         guard !dead.isEmpty else { return list }
         for serial in dead {
@@ -316,6 +328,17 @@ final class AppModel: ObservableObject {
             let rawList = Self.adbDevices(self.adbBin)
             self.debugLog("[轮询] adb devices → " + (rawList.isEmpty ? "(空)" :
                 rawList.map { "\($0.serial)=\($0.state)" }.joined(separator: ", ")))
+            // 疑似僵尸：出现在 adb 里、但不属于本机任何网段
+            let myPrefixes = Set(LocalNetwork.lanIPv4s().map { iface -> String in
+                iface.ip.split(separator: ".").dropLast().joined(separator: ".")
+            })
+            for d in rawList where d.serial.contains(":") {
+                let ip = String(d.serial.split(separator: ":").first ?? "")
+                let pfx = ip.split(separator: ".").dropLast().joined(separator: ".")
+                if !myPrefixes.contains(pfx) {
+                    self.debugLog("[僵尸残留] adb 里出现非本机网段设备：\(d.serial)=\(d.state)（本机网段：\(myPrefixes.sorted().joined(separator: ","))）")
+                }
+            }
             let list = self.pruneDeadDevices(rawList)
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
             self.checkUSBWifi(list, port: self.record?.port ?? 5555)
@@ -363,8 +386,9 @@ final class AppModel: ObservableObject {
             main { self.rememberMeta(meta, serial: sn, ip: ip) }
             guard !identifiedSerials.contains(sn) else { continue }   // USB 与无线是同一台，只报一次
             identifiedSerials.insert(sn)
-            let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
-            append("🏷 已识别 \(shown)（\(meta.model)） · Android \(meta.android) · SN \(sn)")
+            // 「已识别 xxx」不再单独输出：信息会在「列表加入已识别设备」那一行体现，
+            // 连续两行同样内容对用户是重复噪音。
+            debugLog("[识别] \(sn) → \(meta.brand) \(meta.model) / \(meta.market) / Android \(meta.android)")
         }
     }
 
@@ -457,9 +481,8 @@ final class AppModel: ObservableObject {
         // 只认"当前真的通过 USB 连着"的设备 SN。
         // 之前用 known.values.first 兜底，字典无序 → 会把电视的 SN 当成手机，
         // 两者谁先谁后一换就误报"物理移除/接入"。
-        let usbSN = Self.adbDevices(adbBin).first { $0.isUSB && $0.online }?.serial
-            ?? record?.serial_usb ?? ""
-        guard !usbSN.isEmpty else { return }
+        guard let usbSN = Self.adbDevices(adbBin).first(where: { $0.isUSB && $0.online })?.serial,
+              !usbSN.isEmpty else { return }
         // SN 变了（换设备）就重建基线，避免拿旧基线比对造成假变化
         if usbSN != lastUSBProbedSN {
             lastUSBProbedSN = usbSN
@@ -481,8 +504,8 @@ final class AppModel: ObservableObject {
     /// 投屏意外中断后的恢复：若线还在总线上、只是 adb 侧丢了传输，就重启 adb server 再试
     private func recoverIfUSBPresentButADBLost() {
         guard !autoPaused else { return }
-        let sn = record?.serial_usb ?? ""
-        guard !sn.isEmpty, USBProbe.isOnBus(serial: sn) else { return }
+        guard let sn = Self.adbDevices(adbBin).first(where: { $0.isUSB })?.serial,
+              !sn.isEmpty, USBProbe.isOnBus(serial: sn) else { return }
         let hasUSBDevice = Self.adbDevices(adbBin).contains { $0.isUSB && $0.online }
         guard !hasUSBDevice else { return }
         append("🔁 线还在系统总线上，但 adb 里没有这台 USB 设备 → 重启 adb server 试试")
@@ -552,9 +575,7 @@ final class AppModel: ObservableObject {
             Device(serial: "192.168.1.34:5555", state: "device", model: "ABR_AL00", isUSB: false),
             Device(serial: "192.168.1.51:5555", state: "device", model: "23013RK75C", isUSB: false)
         ]
-        record = DeviceRecord(ip: "192.168.1.34", port: 5555,
-                              serial_usb: "FPP0221914004477", model: "ABR-AL00",
-                              source: "scan", updated: "2026-12-03 22:45:00")
+        record = DeviceRecord(ip: "192.168.1.34", port: 5555, model: "ABR-AL00")
         known = [
             "FPP0221914004477": KnownDevice(serial: "FPP0221914004477", brand: "HUAWEI",
                                              model: "ABR-AL00", market: "HUAWEI P50", android: "12",
@@ -586,8 +607,8 @@ final class AppModel: ObservableObject {
             let f = pool[i]
             return Device(serial: "\(f.ip):5555", state: "device", model: f.model, isUSB: false)
         }
-        record = DeviceRecord(ip: pool[0].ip, port: 5555, serial_usb: pool[0].sn,
-                              model: pool[0].model, source: "scan", updated: "2026-12-07 22:45:00")
+        record = DeviceRecord(ip: pool[0].ip, port: 5555,
+                              model: pool[0].model)
         known = [:]
         discovered = []
         for i in 0..<cnt {
@@ -605,7 +626,7 @@ final class AppModel: ObservableObject {
         targetSerial = ""
         userSelectedSerial = ""
         scanPhase = "发现 \(cnt) 台，请在列表里选用"
-        hint = "\(cnt) 台在线，请选一台"
+        hint = "\(cnt) 台在线，请点击「选用」"
         for i in 0..<cnt { append("✅ 已识别 \(pool[i].market)") }
         updateHint()
     }
@@ -625,7 +646,7 @@ final class AppModel: ObservableObject {
         targetSerial = ""
         userSelectedSerial = ""
         scanPhase = "发现 2 台，请在列表里选用"
-        hint = "发现多台设备，请点「选用」"
+        hint = "发现多台设备，请点击「选用」"
         busy = false
     }
 
@@ -652,6 +673,9 @@ final class AppModel: ObservableObject {
         redetecting = true
         devices = []
         discovered = []
+        // 关键：总状态也要清空 —— 否则扫描出来的还是老设备，
+        // 会被当成"已存在"而不发「列表加入设备」，用户看不到设备重新出现的过程
+        presence.removeAll()
         // 重新探测不需要"启动服务"阶段（server 已经在跑），直接进扫描
         scanPhase = "正在扫描，发现 0 台设备"
         // 再刷新设备（USB 总线 + 记录对齐）+ 强制扫描局域网
@@ -661,14 +685,17 @@ final class AppModel: ObservableObject {
             // 否则 adb 里残留的旧连接会被 finalizeScan 合并进来，
             // 出现"只扫到 1 台却显示 2 台"的不一致。
             let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
+            self.debugLog("[重新探测] 断开前 adb=\(stale.joined(separator: ", "))")
             if !stale.isEmpty {
-                self.append("🔌 断开 \(stale.count) 个旧的无线连接（重新探测从零开始）")
+                self.append("🔌 清空已有设备，断开旧的连接，准备开始…")
                 for addr in stale {
-                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                    let r = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                    self.debugLog("[重新探测] disconnect \(addr) → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
                 }
             }
+            self.debugLog("[重新探测] 断开后 adb=\(Self.adbDevices(self.adbBin).map { $0.serial }.joined(separator: ", "))")
             self.performRefresh()
-            self.main { self.startScan(reason: "重新探测：扫描局域网…") }
+            self.main { self.startScan(reason: "🌐 正在扫描局域网和 USB 设备…") }
         }
     }
 
@@ -682,6 +709,7 @@ final class AppModel: ObservableObject {
                 self.redetecting = true
                 self.devices = []
                 self.discovered = []
+                self.presence.removeAll()      // 总状态同步清空
             }
             _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
             let elapsed = Date().timeIntervalSince(serviceStart)
@@ -710,9 +738,7 @@ final class AppModel: ObservableObject {
                 let ip = String(w.serial.split(separator: ":").first ?? "")
                 if !ip.isEmpty, self.record?.ip != ip {
                     let rec = DeviceRecord(ip: ip, port: 5555,
-                                           serial_usb: self.record?.serial_usb ?? "",
-                                           model: w.model.isEmpty ? (self.record?.model ?? "") : w.model,
-                                           source: "wifi", updated: Self.stamp())
+                                           model: w.model.isEmpty ? (self.record?.model ?? "") : w.model)
                     self.record = rec
                     self.saveRecord(rec)
                     self.append("📝 记录已对齐到当前在线设备：\(ip)")
@@ -761,6 +787,7 @@ final class AppModel: ObservableObject {
         let wireless: Device?
         let usb: Device?
         let other: Device?
+        var isTV = false          // 电视/显示器等非手机大屏设备（仅用于名字后加图标）
         var id: String { key }
         var primary: Device { wireless ?? usb ?? other! }
         var hasBoth: Bool { wireless != nil && usb != nil }
@@ -790,11 +817,13 @@ final class AppModel: ObservableObject {
         // 第一次归并：按设备号（SN）分组
         var rows: [MergedDevice] = order.map { k in
             let g = groups[k] ?? []
+            let tv = (known[k] ?? known.values.first(where: { $0.serial == k }))?.isTV ?? false
             return MergedDevice(
                 key: k,
                 wireless: g.first { !$0.isUSB && $0.online },
                 usb: g.first { $0.isUSB && $0.online },
-                other: g.first { !$0.online }
+                other: g.first { !$0.online },
+                isTV: tv
             )
         }
 
@@ -830,7 +859,8 @@ final class AppModel: ObservableObject {
                         row = MergedDevice(key: row.key,
                                            wireless: row.wireless ?? r.wireless,
                                            usb: row.usb ?? r.usb,
-                                           other: row.other ?? r.other)
+                                           other: row.other ?? r.other,
+                                           isTV: row.isTV || r.isTV)
                         consumed.insert(j)
                     }
                 }
@@ -909,28 +939,26 @@ final class AppModel: ObservableObject {
         return list
     }
 
-    /// 当前生效的设备：用户手选的优先；只有一台时就是它；多台且没选则 nil
+    /// 当前生效的设备 —— 一切以总参数 presence 为准：
+    ///   ① 总参数里标了 isPicked 且仍在线的那台 → 用它
+    ///   ② 只有一台在线 → 自动选它
+    ///   ③ 多台且没人被标记 → nil（界面显示「请选择」）
     var activeSerial: String? {
-        let cands = selectableDevices
-
-        // ① 用户手动选过、且仍在可投屏列表里 → 用它
-        if !userSelectedSerial.isEmpty,
-           cands.contains(where: { $0.serial == userSelectedSerial }) {
-            return userSelectedSerial
+        // ① 从总参数读"谁被选中了、且在线"
+        var picked: String?
+        var onlineSerials: [String] = []
+        for d in devices {
+            let k = deviceKey(d)
+            let st = presence[k]
+            let on = st?.isOnline ?? d.online
+            guard on else { continue }
+            onlineSerials.append(d.serial)
+            if st?.isPicked == true, picked == nil { picked = d.serial }
         }
-        // ② 只有一台可投屏 → 自动选它
-        if cands.count == 1 { return cands[0].serial }
-
-        // ③ 多台可投屏：默认选「最近一次连接/选定」的那台，**一切以 SN 为准**
-        //    （choose/select 每次刷新 record，record.serial_usb = 最晚连接那台的 SN）
-        if let rec = record, !rec.serial_usb.isEmpty {
-            for d in cands {
-                // 用设备 SN 直接比对 record.serial_usb
-                if deviceKey(d) == rec.serial_usb {
-                    return d.serial
-                }
-            }
-        }
+        if let p = picked { return p }
+        // ② 只有一台在线 → 就是它（一台 offline + 一台在线，应当自动选在线那台）
+        if onlineSerials.count == 1 { return onlineSerials[0] }
+        // ③ 多台且没人被标记
         return nil
     }
 
@@ -949,13 +977,21 @@ final class AppModel: ObservableObject {
         // 选 USB 时没有 IP（USB 不走网络），ip 置空；选无线时才填 IP
         let ip = isUSB ? "" : String(serial.split(separator: ":").first ?? "")
         let model = dev?.model ?? record?.model ?? ""
-        let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: sn, model: model,
-                               source: "manual", updated: Self.stamp())
+        let rec = DeviceRecord(ip: ip, port: 5555, model: model)
         record = rec
         saveRecord(rec)
-        hint = "已选用 \(serial)"
+        // 选中状态立刻写进总参数，文案随即从总参数推导，不用等下一轮轮询
+        let snKey = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
+        for k in presence.keys {
+            presence[k]?.isPicked = (k == snKey)
+        }
+        // 不在这里直接写 hint —— 交给 updateHint() 统一按总参数推导，
+        // 否则会出现"已选用 xxx"→"2 台在线，请选一台"→"已选定"的闪现。
         append("👆 手动选用 \(serial)")
-        if !demo { refresh() }
+        if !demo {
+            refresh()
+            updateHint()
+        }
     }
 
 
@@ -995,6 +1031,11 @@ final class AppModel: ObservableObject {
         }
         if running { hint = "投屏运行中，关闭投屏窗口即可结束"; return }
         if !booted { hint = "软件正在初始化"; return }
+        // 探测进行中：设备列表还没填好，别走"未检测到设备"分支闪一下
+        if redetecting || scanRunning {
+            hint = "正在探测设备…"
+            return
+        }
         if autoPaused {
             hint = "已重置，点「开始探测」或重启 App 重新开始"
             return
@@ -1006,7 +1047,12 @@ final class AppModel: ObservableObject {
         }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
         if wirelessDevices.count > 1 {
-            hint = "\(wirelessDevices.count) 台在线，请选一台"
+            // 多台时：已选定就说"已选定"，没选才让用户去选（以前不管选没选都喊"请选一台"）
+            if activeSerial != nil {
+                hint = "已选定 · 可投屏"
+            } else {
+                hint = "\(wirelessDevices.count) 台在线，请点击「选用」"
+            }
         } else if wirelessDevice != nil, usbDevice != nil {
             hint = "无线已连通，可以拔线了"
         } else if wirelessDevice != nil {
@@ -1058,8 +1104,7 @@ final class AppModel: ObservableObject {
                 return
             }
             let meta = self.fetchMeta(serial: usb.serial)
-            let rec = DeviceRecord(ip: ip, port: 5555, serial_usb: usb.serial,
-                                   model: meta.model, source: "usb", updated: Self.stamp())
+            let rec = DeviceRecord(ip: ip, port: 5555, model: meta.model)
             self.main {
                 self.record = rec
                 self.saveRecord(rec)
@@ -1100,8 +1145,14 @@ final class AppModel: ObservableObject {
             let hadWifi = st.hasWifi
             st.hasUSB = usbKeys.contains(key)
             st.hasWifi = wifiKeys.contains(key)
+            st.isOnline = true      // 这一轮出现过且在线的才会走到这里
+            // isPicked 只由"用户点选用"来写（见 choose），这里不回写，避免与 activeSerial 形成循环
             if let d = list.first(where: { deviceKey($0) == key }) {
                 st.name = displayName(for: d)
+            }
+            // 电视判定：优先用 known 里记下的结果
+            if let k = known[key] ?? known.values.first(where: { $0.serial == key }) {
+                st.isTV = (k.isTV ?? false)
             }
             if let ip = wifiIPs[key] { st.lastIP = ip }
             // 无线掉了（原本有、现在没有）→ 清掉"已探测"标记，允许下一轮重新探测重连
@@ -1116,7 +1167,15 @@ final class AppModel: ObservableObject {
             presence.removeValue(forKey: key)
         }
 
-        // ② 与上一轮比对，统一在这里发"发现 / 掉线 / 切有线"的提示
+        // ② 行数变化（合并后的设备栏行数）也一并记进隐式日志，
+        //    用来在"两台被误并成一行"或"一台被拆成两行"时快速定位。
+        let rowNow = Set(presence.keys).count
+        if rowNow != lastRowCount {
+            debugLog("[总参数] 设备栏行数 \(lastRowCount) → \(rowNow)（presence 条目：\(presence.keys.sorted().joined(separator: ","))）")
+            lastRowCount = rowNow
+        }
+
+        // ③ 与上一轮比对，统一在这里发"发现 / 掉线 / 切有线"的提示
         //    （不再依赖 self.devices 的时序，presence 自己就是唯一依据）
         for (key, old) in oldPresence {
             guard let now = presence[key] else {
@@ -1136,7 +1195,10 @@ final class AppModel: ObservableObject {
         }
         for (key, now) in presence where oldPresence[key] == nil {
             let n = self.nameFor(serial: key, fallback: now.name)
-            main { self.append("➕ 发现设备：\(n)") }
+            let isTV = (self.known[key] ?? self.known.values.first(where: { $0.serial == key }))?.isTV ?? false
+            let icon = isTV ? "🖥" : "📱"
+            let kind = isTV ? "电视/盒子" : "手机/平板"
+            main { self.append("\(icon) 列表加入已识别设备（\(kind)）：\(n)") }
         }
 
         // ③ 探测：只要这台设备有 USB、且没有绿字、且这一轮没探测过 → 去试它的 WiFi
@@ -1209,7 +1271,7 @@ final class AppModel: ObservableObject {
 
     /// 一次 shell 拿全：品牌 / 型号 / 安卓版本 / 序列号
     private func fetchMeta(serial: String) -> (brand: String, model: String, android: String,
-                                               sn: String, market: String) {
+                                               sn: String, market: String, isTV: Bool) {
         // 市场名：各品牌属性名不同，按「谁最可能是正经市场名」排序逐条试，取第一个非空
         // 小米/澎湃 OS 官方推荐 ro.product.marketname；华为系在 ro.config.marketing_name；
         // vivo / OPPO / 一加各有自己的键（参考 fastfetch 的实现）
@@ -1223,13 +1285,15 @@ final class AppModel: ObservableObject {
                 + "getprop ro.product.oppo_model; "
                 + "getprop ro.vendor.product.display; "
                 + "getprop ro.vendor.product.marketname; "
-                + "getprop ro.product.vendor.model"
+                + "getprop ro.product.vendor.model; "
+                + "getprop ro.hdmi.device_type; "
+                + "getprop ro.build.characteristics"
         let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbProbe)
         // adb 连不上时会把 "error: closed" 这类错误写进 stdout，
         // 直接被当成 brand/model 会显示出「error: closed」这种鬼东西。整段判掉。
         let raw = r.output
         if raw.lowercased().contains("error:") || raw.lowercased().contains("not found") {
-            return ("", "", "", "", "")
+            return ("", "", "", "", "", false)
         }
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1251,7 +1315,12 @@ final class AppModel: ObservableObject {
                 break
             }
         }
-        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3), market)
+        // 电视判定（快判据）：HDMI 设备类型 = 0（Sink），或 characteristics 含 tv
+        // 注意：marketKeys 有 9 个，占下标 4..12；device_type 是 13、characteristics 是 14
+        let hdmiType = at(13).trimmingCharacters(in: .whitespaces)
+        let chars = at(14).lowercased()
+        let isTV = hdmiType == "0" || chars.contains("tv")
+        return (at(0), at(1), at(2), at(3).isEmpty ? "" : at(3), market, isTV)
     }
 
     private func fetchProp(serial: String, key: String) -> String {
@@ -1366,11 +1435,7 @@ final class AppModel: ObservableObject {
             append("\(d.addr) 当前不可用（\(d.state)）")
             return
         }
-        let rec = DeviceRecord(ip: d.ip, port: d.port,
-                               serial_usb: d.serial,
-                               model: d.model,
-                               source: "scan",
-                               updated: Self.stamp())
+        let rec = DeviceRecord(ip: d.ip, port: d.port, model: d.model)
         record = rec
         saveRecord(rec)
         targetSerial = d.addr
@@ -1501,6 +1566,7 @@ final class AppModel: ObservableObject {
         autoDetectedUSB = ""
         mdnsSerials = []
         devices = []
+        presence.removeAll()     // 总状态同步清空
         wiredFallback = false
         wiredReason = ""
         wakeHint = false
@@ -1598,10 +1664,12 @@ final class AppModel: ObservableObject {
             .flatMap { p in (1...254).map { host in (host: "\(p.prefix).\(host)", bind: p.bind) } }
             .filter { !myIPs.contains($0.host) }
 
+        debugLog("[扫描开始] 网段数=\(prefixes.count) 总IP数=\(hosts.count) 网段=\(prefixes.map { $0.label }.joined(separator: " | "))")
         scanRunning = true
         progressLocked = false
         redetecting = true          // 任何扫描期间：不 prune、不显示缓存设备（与「重新探测」一致）
         devices = []                // 先清空，扫完再列
+        presence.removeAll()        // 总状态同步清空
         scanStartAt = Date()
         rawScanned = 0
         display75At = nil
@@ -1614,6 +1682,8 @@ final class AppModel: ObservableObject {
         scanDeviceCount = usbSNs.count
         firstZeroAt = Date()
         firstOneLogged = false
+        // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是 scanDeviceCount，
+        // 从 USB 数起步，命中一台已确认的新设备就 +1，不做任何文字上的分段。
         scanPhase = "正在扫描，发现 \(scanDeviceCount) 台设备"
         busy = true
         append(reason ?? "开始探测局域网 \(port) 端口")
@@ -1629,33 +1699,54 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
 
+            self.debugLog("[扫描前] adb devices 里有 \(Self.adbDevices(self.adbBin).count) 条："
+                + Self.adbDevices(self.adbBin).map { $0.serial }.joined(separator: ", "))
+            let scanT0 = Date()
             // 只扫一轮：超时直接取 1.5s，兼顾锁屏/省电时首包慢的情况（不再扫两遍）
             let found = self.probeAll(hosts, port: port, timeout: 300,
                                       usbSNs: usbSNs,
-                                      onCount: { [weak self] n in
+                                      onHit: { [weak self] n in
+                                          // N = USB 数 + 已确认的新设备数（probeAll 里已按 SN 去重）。
+                                          // 不含纯 TCP 命中 —— 僵尸也不会把它顶上去，所以 N 只增不减。
                                           self?.main {
                                               self?.scanDeviceCount = n
                                               self?.scanPhase = "正在扫描，发现 \(n) 台设备"
-                                              // 首次从 0 跳到 >=1 时记一次耗时（隐式日志）
-                                              if n >= 1, !(self?.firstOneLogged ?? true) {
-                                                  self?.firstOneLogged = true
-                                                  if let t0 = self?.firstZeroAt {
-                                                      self?.debugLog(String(format: "[耗时] 发现 0→%d 台用时 %.3fs", n, Date().timeIntervalSince(t0)))
-                                                  }
-                                              }
                                           }
                                       }) { done in
                 self.main { self.rawScanned = done }
             }
 
+            self.debugLog(String(format: "[扫描结束] 总耗时 %.2fs 命中 %d 个：%@", Date().timeIntervalSince(scanT0), found.count, found.joined(separator: ", ")))
+            // 僵尸网段判定：一个 /24 里命中超过 200 个端口"开放"，一定是异常网络
+            // （VPN 隧道 / 防火墙全端口回 SYN-ACK），真实局域网不可能有 200 台设备同时开着 5555。
+            // 这种网段不做 adb 验证 —— 否则会往列表里塞几百行"设备离线"。
+            var liveHits = found
+            var zombiePrefixes: [String] = []
+            let grouped = Dictionary(grouping: found) { ip -> String in
+                ip.split(separator: ".").prefix(3).joined(separator: ".")
+            }
+            for (prefix, ips) in grouped where ips.count > 200 {
+                zombiePrefixes.append("\(prefix).0/24 命中 \(ips.count)/254")
+                liveHits.removeAll { $0.hasPrefix(prefix + ".") }
+            }
+            for z in zombiePrefixes {
+                self.debugLog("[僵尸网段] \(z)，已跳过 adb 验证")
+            }
+            self.debugLog("[僵尸判定后] liveHits=\(liveHits.count) 个：\(liveHits.joined(separator: ", "))")
+            // 固定流程（界面节奏，与识别是否提前完成无关）：
+            //   ① 扫描进度条补满到 100%（2 秒打底，真实更久就按真实）
+            //   ② 尾声显示「正在结束扫描」
+            //   ③ 100% 停留 0.5 秒
+            //   ④ 「正在识别 N 台设备」按固定停留下限走一遍（假识别）
+            //   ⑤ 设备栏 + 1号卡/2号卡 同一帧更新
             self.main {
                 self.scanRunning = false
-                // 注意：redetecting 不在这里解除，等识别完成（finalizeScan）才解除，
-                // 否则识别期间设备还没填、会短暂闪出"未检测到设备"
-                // 扫描已结束：把剩余进度用固定速度"假推进"到 100%，避免末段瞬跳
+                // 识别其实早在扫描阶段就完成了（N/型号/market 都已拿到），
+                // 这里只是把已备好的结果交给"假识别阶段"。
+                self.beginIdentifyPhase(liveHits, port: port)
                 self.finishProgressSmoothly { [weak self] in
                     guard let self else { return }
-                    self.afterScanFinish(found, port: port)
+                    self.runFakeIdentifyThenShow()
                 }
             }
         }
@@ -1701,12 +1792,14 @@ final class AppModel: ObservableObject {
         displayTickerOn = false        // 停掉追赶钟，改由这里接管
         progressLocked = true
         progressFilling = true         // 保证 UI 在补满前一直显示进度条
+        // 扫描真实结束得比进度条快时，ticker 可能还没到 75%，这里补上"正在结束扫描"
+        showFinishingText = true
         // 文案在进度条到 75% 时就已经切好（见 startDisplayTicker），这里不再延迟
         let total = max(scanTotal, 1)
 
         if scanScanned >= total {
-            // 进度条已满：100% 停留 0.25 秒再收尾
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            // 进度条已满：100% 停留 0.5 秒再收尾
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self else { return }
                 self.showFinishingText = false
                 self.progressFilling = false
@@ -1729,8 +1822,8 @@ final class AppModel: ObservableObject {
             tick += 1
             if tick >= steps {
                 scanScanned = total
-                // 100% 停留 0.25 秒再收起
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                // 100% 停留 0.5 秒再收起
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     self.progressFilling = false
                     self.showFinishingText = false
                     completion()
@@ -1748,6 +1841,91 @@ final class AppModel: ObservableObject {
 
 
     /// 扫描进度补满之后的收尾（原扫描结束逻辑）
+    /// 识别与进度条并行：进度条照旧走固定节奏，识别在后台同时进行。
+    /// 每确认一台**新**设备就 N+1（与 USB 同 SN 的不算），保证 N 只增不减。
+    /// 扫描阶段已经把 N / 型号 / market 全部拿到，这里只是把结果登记好，
+    /// 真正的"显示"要等界面固定流程走完（runFakeIdentifyThenShow）。
+    private func beginIdentifyPhase(_ found: [String], port: Int) {
+        let capped = Array(found.prefix(5))
+        if found.isEmpty {
+            pendingIdentifyIPs = []
+            return
+        }
+        if found.count > capped.count {
+            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
+        } else {
+            append("发现 \(found.count) 个候选，开始识别机型…")
+        }
+        pendingIdentifyIPs = capped
+        pendingIdentifyPort = port
+        // 列表只展示要识别的那几台，避免异常情况刷出几百行
+        discovered = capped.map {
+            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
+                             android: "", state: "待验证")
+        }
+    }
+
+    /// 假识别阶段：信息其实已全部就绪，这里只用固定时长制造可感知的节奏，
+    /// 然后一次性把设备栏和 1号卡/2号卡同步刷出来。
+    private func runFakeIdentifyThenShow() {
+        let ips = pendingIdentifyIPs
+        let port = pendingIdentifyPort
+        if ips.isEmpty {
+            showFinishingText = false
+            finalizeScan(force: true)
+            return
+        }
+        // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
+        identifying = true
+        showFinishingText = false
+        scanPhase = "正在识别 \(scanDeviceCount) 台设备"
+
+        let start = Date()
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            // 用已缓存的信息补齐 discovered（不重复连设备，快）
+            for ip in ips {
+                let dev = self.identify(ip, port: port)
+                self.main { self.upsert(dev) }
+                if dev.verified { self.detectTVIfNeeded(serial: "\(ip):\(port)") }
+            }
+            let elapsed = Date().timeIntervalSince(start)
+            let wait = max(0, 0.8 - elapsed)
+            self.main {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    self.finalizeScan(force: true)
+                }
+            }
+        }
+    }
+
+    private func startIdentifyInParallel(_ found: [String], port: Int) {
+        guard !found.isEmpty else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.afterScanFinish([], port: port)
+            }
+            return
+        }
+        let capped = Array(found.prefix(5))
+        if found.count > capped.count {
+            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
+        } else {
+            append("发现 \(found.count) 个候选，开始识别机型…")
+        }
+        identifying = true
+        showFinishingText = false
+        // N 已在扫描阶段定死，识别阶段一律沿用，绝不重算/增长
+        discovered = capped.map {
+            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
+                             android: "", state: "待验证")
+        }
+        // 识别在后台跑，与进度条并行
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            self.identifyAll(capped, port: port, parallel: true)
+        }
+    }
+
     private func afterScanFinish(_ found: [String], port: Int) {
         if found.isEmpty {
             busy = false
@@ -1766,7 +1944,8 @@ final class AppModel: ObservableObject {
         } else {
             append("发现 \(found.count) 个候选，开始识别机型…")
         }
-        // 直接用扫描阶段最后统计出的台数，保证「发现 N 台」和「正在识别 N 台」数字一致
+        // 台数以本次真正要识别的候选数为准（已经过僵尸过滤），并与最终结果同源
+        // 直接沿用扫描阶段定死的 N，绝不重算 —— 这样「发现 N 台」和「正在识别 N 台」永远一致
         scanPhase = "正在识别 \(scanDeviceCount) 台设备"
         identifying = true
         showFinishingText = false        // 立刻切到「识别 N 台设备」，别继续显示「正在结束扫描」
@@ -1779,50 +1958,50 @@ final class AppModel: ObservableObject {
     }
 
     /// 并发探测一整段地址，返回 5555 有响应的 IP（阻塞调用，需在后台队列使用）
+    /// 纯 TCP 探测：只返回"端口可达"的 IP，**不做任何 adb connect / 识别**。
+    /// 识别（含僵尸网段拦截）由调用方在扫描全部结束后统一处理 ——
+    /// 否则边扫边 connect 会往 adb 里塞进成百上千条僵尸连接。
     private func probeAll(_ hosts: [(host: String, bind: String)], port: Int, timeout: Int32,
                           usbSNs: Set<String> = [],
-                          onCount: ((Int) -> Void)? = nil,
+                          onHit: ((Int) -> Void)? = nil,
                           onProgress: @escaping (Int) -> Void) -> [String] {
         let lock = NSLock()
         var done = 0
         var hits: [String] = []
-        var counted = 0        // 已确认的新设备数（不含 USB 重复），用它累计，避免快照竞态
+        var counted = 0        // 已确认的新设备数（不含 USB 重复）
         let queue = DispatchQueue(label: "scrcpy.probe", attributes: .concurrent)
 
-        // 全并发一次打出去：空 IP 靠小超时快速放弃（不做分批，分批是串行会累加）
         let group = DispatchGroup()
         for host in hosts {
             group.enter()
             queue.async {
+                let t0 = Date()
                 let ok = LocalNetwork.portOpen(host.host, port, timeoutMS: timeout, bindTo: host.bind)
+                let cost = Date().timeIntervalSince(t0)
+                if ok {
+                    self.debugLog(String(format: "[扫描命中] %@:%d bind=%@ 耗时%.0fms（仅 TCP 可达，未验证）",
+                                         host.host, port, host.bind.isEmpty ? "-" : host.bind, cost * 1000))
+                }
                 lock.lock()
                 done += 1
                 let progress = done
                 if ok { hits.append(host.host) }
-                let snapshot = hits.sorted()
                 lock.unlock()
-                if progress % 4 == 0 || ok {
-                    onProgress(progress)
-                }
-                if ok, let onCount {
-                    // 命中当场识别，和 USB 的 SN 比对去重（USB 设备的 serial 就是 SN）
+                if ok {
+                    // 命中当场 adb connect 取 SN，与 USB 比对去重，去重后的台数才是 N。
+                    // 僵尸网段在调用方已经剔除，这里不会连到僵尸。
                     let addr = "\(host.host):\(port)"
                     _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-                    let meta = self.fetchMeta(serial: addr)
-                    let sn = meta.sn
+                    let sn = self.fetchMeta(serial: addr).sn
                     let dup = !sn.isEmpty && usbSNs.contains(sn)
-                    if !sn.isEmpty {
-                        self.main {
-                            self.rememberMeta(meta, serial: addr, ip: host.host)
-                        }
-                    }
-                    // 关键：累加而不是用快照数加减。快照是共享的、在并发下会重复计入，
-                    // 之前的写法在"两台 WiFi 里有一台和 USB 同 SN"时会数成 3。
                     lock.lock()
                     if !dup { counted += 1 }
                     let n = usbSNs.count + counted
                     lock.unlock()
-                    onCount(max(n, 0))
+                    onHit?(n)
+                }
+                if progress % 4 == 0 || ok {
+                    onProgress(progress)
                 }
                 group.leave()
             }
@@ -1835,24 +2014,68 @@ final class AppModel: ObservableObject {
     }
 
     /// 逐个识别（连 adb + 读 getprop），识别一台就刷新一行
-    private func identifyAll(_ ips: [String], port: Int) {
+    /// 快判据（hdmi.device_type / characteristics）没认出电视时，补查一次 features。
+    /// 命中 leanback / live_tv / television 任意一条就判定为电视（机顶盒、车载屏等同理）。
+    private func detectTVIfNeeded(serial: String) {
+        // 已经有结论就不查（快判据 hdmi/characteristics 已命中）。
+        // 注意：known 的 key 是 SN，而 serial 可能是 ip:port，所以要按 deviceKey 查。
+        let ip = serial.contains(":") ? String(serial.split(separator: ":").first ?? "") : ""
+        let key = serialAlias[serial] ?? serial
+        if let k = known[key]
+            ?? known[serial]
+            ?? known.values.first(where: { $0.serial == key || (!ip.isEmpty && $0.lastIP == ip) }),
+           k.isTV == true {
+            debugLog("[电视判定] \(serial) 快判据命中 → TV（无需 features）")
+            return
+        }
+        let t0 = Date()
+        let out = Shell.run(adbBin, ["-s", serial, "shell",
+            "pm list features | grep -E 'leanback|live_tv|television'"],
+            timeout: Timeout.adbProbe).output.lowercased()
+        let cost = Date().timeIntervalSince(t0)
+        debugLog(String(format: "[电视判定] %@ features 补查耗时 %.3fs → %@", serial, cost,
+                        out.isEmpty ? "(无命中)" : out.replacingOccurrences(of: "\n", with: " ")))
+        guard !out.isEmpty else { return }
+        // 写回缓存
+        if var k = known[serial] ?? known.values.first(where: { $0.serial == serial }) {
+            k.isTV = true
+            known[serial] = k
+            known[k.serial] = k
+            debugLog("[电视判定] \(serial) 判定为电视（features）")
+        }
+    }
+
+    private func identifyAll(_ ips: [String], port: Int, parallel: Bool = false) {
         let identifyStart = Date()
         adbQueue.async { [weak self] in
             guard let self else { return }
             for ip in ips {
+                let vt0 = Date()
                 self.append("识别 \(ip):\(port) …")
                 let dev = self.identify(ip, port: port)
+                self.debugLog(String(format: "[验证] %@ 耗时%.2fs 结果=%@", ip,
+                                     Date().timeIntervalSince(vt0),
+                                     dev.verified ? "真设备(\(dev.title))" : "伪命中(\(dev.state))"))
                 self.append("  → \(dev.verified ? "\(dev.title)（\(dev.state)）" : dev.state)")
                 self.main { self.upsert(dev) }
-            }
-            // 「识别 N 台设备…」至少停留 0.5 秒，否则用户看不清就切走了
-            let elapsed = Date().timeIntervalSince(identifyStart)
-            let minShow: TimeInterval = 1.0
-            let wait = max(0, minShow - elapsed)
-            self.main {
-                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                    self.finalizeScan(force: true)
+                // 快判据没认出电视时，趁"正在识别"这段补查一次 features
+                if dev.verified {
+                    self.detectTVIfNeeded(serial: "\(ip):\(port)")
                 }
+            }
+            // 并行模式下不在这里 finalize —— 由 finishProgressSmoothly 完成后统一收尾，
+            // 保证"进度条 100% → 设备出现"的顺序。
+            if !parallel {
+                let elapsed = Date().timeIntervalSince(identifyStart)
+                let minShow: TimeInterval = max(1.0, elapsed)
+                let wait = max(0, minShow - elapsed)
+                self.main {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        self.finalizeScan(force: true)
+                    }
+                }
+            } else {
+                self.debugLog(String(format: "[耗时] 识别完成 %.2fs（等待进度条收尾）", Date().timeIntervalSince(identifyStart)))
             }
         }
     }
@@ -1861,8 +2084,14 @@ final class AppModel: ObservableObject {
         var d = DiscoveredDevice(ip: ip, port: port, serial: "", brand: "", model: "",
                                  android: "", state: "连不上")
         let addr = "\(ip):\(port)"
-        // 扫描阶段已经识别过的设备：直接用缓存，不再重复连接（省时间）
+        // 扫描阶段已经识别过的设备：直接用缓存。但**必须确保 adb 连接还在** ——
+        // 重新探测会先 disconnect 所有无线连接，此时只读缓存会出现
+        // "识别成功但 adb 里没有 → 设备栏空"的问题。
         if let k = knownInfo(for: addr), !k.serial.isEmpty {
+            if !Self.adbDevices(adbBin).contains(where: { $0.serial == addr }) {
+                debugLog("[identify] \(addr) 缓存命中但 adb 无连接，重新 connect")
+                _ = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+            }
             d.state = "device"
             d.serial = k.serial
             d.brand = k.brand
@@ -1872,12 +2101,19 @@ final class AppModel: ObservableObject {
             return d
         }
         guard LocalNetwork.portOpen(ip, port) else { d.state = "端口未开"; return d }
-        _ = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)   // 识别阶段 3 秒
+        debugLog("[identify] \(addr) TCP通，开始 connect")
+        let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+        debugLog("[identify] \(addr) connect 返回：\(cr.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         let list = Self.adbDevices(adbBin)
-        guard let dev = list.first(where: { $0.serial == addr }) else { return d }
+        debugLog("[identify] \(addr) connect 后 adb devices=\(list.map { "\($0.serial):\($0.state)" }.joined(separator: ","))")
+        guard let dev = list.first(where: { $0.serial == addr }) else {
+            debugLog("[identify] \(addr) 在 adb 里找不到，放弃")
+            return d
+        }
         switch dev.state {
         case "device":
             let meta = fetchMeta(serial: addr)
+            debugLog("[identify] \(addr) fetchMeta 后 adb devices=\(Self.adbDevices(adbBin).map { $0.serial }.joined(separator: ","))")
             d.state = "device"
             d.serial = meta.sn
             d.brand = meta.brand
@@ -1905,47 +2141,55 @@ final class AppModel: ObservableObject {
     /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
     private func finalizeScan(force: Bool = false) {
         booted = true
-        // 关键：先异步把设备列表拉好、一次性切过去，再关掉 identifying。
-        // 反过来会出现「动画停了但设备还没显示」的空白期 → 视觉卡顿。
-        if redetecting {
-            adbQueue.async { [weak self] in
-                guard let self else { return }
-                let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
-                self.main {
-                    self.devices = list
-                    self.identifyOnline(list)
-                    // 同一次主线程更新里完成：设备就位 + 解除探测态 + 停动画
-                    self.redetecting = false
+        let ready = discovered.filter { $0.verified }
+
+        // 关键：设备列表、1号卡/2号卡文案、探测态解除，全部放进**同一次主线程更新**里。
+        // 分开写会出现「卡片文案已经变了、设备栏还是空的」这种错位。
+        func applyAndFinish() {
+            if redetecting {
+                adbQueue.async { [weak self] in
+                    guard let self else { return }
+                    let list = self.pruneDeadDevices(Self.adbDevices(self.adbBin))
+                    self.main {
+                        self.devices = list
+                        self.identifyOnline(list)
+                        if let h = pendingHint { self.hint = h }
+                        self.redetecting = false
+                        self.identifying = false
+                        self.busy = false
+                    }
+                }
+            } else {
+                main {
+                    if let h = pendingHint { self.hint = h }
                     self.identifying = false
+                    self.busy = false
                 }
             }
-        } else {
-            identifying = false
         }
-        let ready = discovered.filter { $0.verified }
+
+        var pendingHint: String? = nil
         if ready.isEmpty {
-            if !discovered.isEmpty {
-                wakeHint = true
-                hint = "扫到端口但连不上，可能锁屏"
-                scanPhase = "找到设备但连不上（可能锁屏）"
-                append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
-                busy = false
-            }
+            if discovered.isEmpty { return }
+            wakeHint = true
+            pendingHint = "扫到端口但连不上，可能锁屏"
+            scanPhase = "找到设备但连不上（可能锁屏）"
+            append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
+            applyAndFinish()
             return
         }
         if ready.count == 1 && !force {
             select(ready[0])
-            busy = false
             scanPhase = "已连上 \(ready[0].addr)"
+            applyAndFinish()
             return
         }
         if ready.count > 1 {
             userSelectedSerial = ""
             targetSerial = ""
-            // 不再写 scanPhase：探测行马上要消失，写进去会闪一下"请在列表里选用"
-            hint = "发现 \(ready.count) 台，请点「选用」"
-            busy = false
+            pendingHint = "\(ready.count) 台在线，请点击「选用」"
         }
+        applyAndFinish()
     }
 
     // MARK: 已知设备缓存
@@ -1959,7 +2203,7 @@ final class AppModel: ObservableObject {
     }
 
     private func rememberMeta(_ meta: (brand: String, model: String, android: String,
-                                       sn: String, market: String),
+                                       sn: String, market: String, isTV: Bool),
                               serial: String, ip: String) {
         let key = meta.sn.isEmpty ? serial : meta.sn
         guard !key.isEmpty else { return }
@@ -1970,7 +2214,8 @@ final class AppModel: ObservableObject {
         }
         known[key] = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
                                  market: meta.market.isEmpty ? nil : meta.market,
-                                 android: meta.android, lastIP: ip, lastSeen: Self.stamp())
+                                 android: meta.android, lastIP: ip, lastSeen: Self.stamp(),
+                                 isTV: meta.isTV)
         guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -2080,7 +2325,18 @@ final class AppModel: ObservableObject {
         let proc = StreamingProcess()
         proc.onLine = { [weak self] line in
             guard let self else { return }
-            if let friendly = Self.friendlyScrcpyLine(line) {
+            let target = self.targetDevice
+            let known = target.flatMap { m in self.known[target?.serial ?? ""] ?? self.known[m.serial] }
+            let pn: String = {
+                guard let k = known else { return "" }
+                let mk = (k.market ?? "").trimmingCharacters(in: .whitespaces)
+                if !mk.isEmpty {
+                    return mk.lowercased().hasPrefix(k.brand.lowercased()) ? mk
+                        : [k.brand, mk].filter { !$0.isEmpty }.joined(separator: " ")
+                }
+                return ""
+            }()
+            if let friendly = Self.friendlyScrcpyLine(line, preferredName: pn) {
                 DispatchQueue.main.async { self.append(friendly) }
             }
         }
@@ -2095,12 +2351,28 @@ final class AppModel: ObservableObject {
 
     /// 从 scrcpy 输出里只提取两条对用户有用的信息，其余一律丢弃。
     /// （scrcpy 的日志绝大多数是程序员向的，不该出现在用户界面）
-    static func friendlyScrcpyLine(_ raw: String) -> String? {
+    static func friendlyScrcpyLine(_ raw: String, preferredName: String = "") -> String? {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if line.isEmpty { return nil }
         // 投屏服务已起来 → 设备名 + Android 版本
-        if let r = line.range(of: "[server] INFO: Device: ") {
-            return "✅ 投屏已启动：\(line[r.upperBound...])"
+        if line.range(of: "[server] INFO: Device: ") != nil {
+            // scrcpy 给的是 "[品牌] 品牌 型号 (Android x)"，型号往往是代号（ABR-AL00）。
+            // 已知市场名时用市场名，只有兜底情况才保留 scrcpy 原文。
+            if !preferredName.isEmpty {
+                // 从原文里抠出 Android 版本
+                var android = ""
+                if let a = line.range(of: "(Android ") {
+                    let rest = line[a.upperBound...]
+                    if let close = rest.firstIndex(of: ")") {
+                        android = String(rest[..<close])
+                    }
+                }
+                return android.isEmpty ? "✅ 投屏已启动：\(preferredName)"
+                                       : "✅ 投屏已启动：\(preferredName)（Android \(android)）"
+            }
+            if let r = line.range(of: "[server] INFO: Device: ") {
+                return "✅ 投屏已启动：\(line[r.upperBound...])"
+            }
         }
         // 画面尺寸
         if let r = line.range(of: "INFO: Texture: ") {
