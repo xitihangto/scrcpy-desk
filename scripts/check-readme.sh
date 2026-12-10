@@ -17,9 +17,9 @@ README_VER=$(grep -m1 -oE '\*\*v[0-9]+\.[0-9]+\.[0-9]+\*\*' "$README" | tr -d '*
 
 say "== 版本一致性"
 if [ "$PLIST_VER" = "$README_VER" ]; then
-  say "   Info.plist $PLIST_VER = README $README_VER ✓"
+  say "   Info.plist ${PLIST_VER} = README ${README_VER} ✓"
 else
-  bad "Info.plist 是 $PLIST_VER，README 头写的是 $README_VER"
+  bad "Info.plist 是 ${PLIST_VER}，README 头写的是 ${README_VER}"
 fi
 
 say
