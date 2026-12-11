@@ -2,6 +2,17 @@
 
 完整历史。最新的变更在最上面，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+### v1.0.4
+
+- **设备上屏即写总参数**：新增 `seedPresence`，设备栏出现的同一帧把 presence 建好，点「选用」不再有半秒延迟
+- **修复「列表加入已识别设备」漏报**：识别过程不再抢先写 presence，改由 `announcedKeys` 独立控制
+- **修复设备名显示成代号**（如 `ABR-AL00`）：`displayName` 优先按 SN 查缓存，避免脏的 ip:port 记录盖掉正确的 market
+- **「手动选用」日志改用设备名**（market 优先），不再显示序列号 / IP
+- **选中状态只认总参数**：UI 用 `isPicked()` 直接读 `presence.isPicked`，不再跟随"投屏目标"的自动规则
+- **去掉「画面尺寸」日志**：scrcpy 的 stdout 非终端时是块缓冲，这条日志会憋到进程退出才输出，显示出来就是"投屏结束才有尺寸"，纯属误导
+- `UI_FLOW.md` 新增原则：同一个决策只能有一个实现
+- `RELEASE.md` 补充发版自检流程（`preflight.sh` 不通过不许打 tag）
+
 ### v1.0.3
 
 - **僵尸网段拦截**：一个 /24 里"端口可达"的 IP 超过 200 个，整段判定为异常网络（VPN 隧道 / 防火墙全端口回 SYN-ACK），跳过 adb 验证，不再往设备栏塞几百行"设备离线"
