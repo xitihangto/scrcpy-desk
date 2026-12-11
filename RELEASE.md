@@ -34,3 +34,15 @@
   `set -u` 下直接报 unbound variable，CI 挂掉。**变量一律写成 `${VAR}`。**
 - **改了 UI 先 `node --check ui/app.js`**（win），语法错会让整个界面白屏。
 - **删 tag 重打**：`git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`，再重新打。
+
+---
+
+## 一次性的检讨（2026-12-10）
+
+v1.0.3 第一次打 tag 时，`check-readme.sh` 因为「`$PLIST_VER` 紧贴中文逗号」在 `set -u` 下挂掉，
+白白消耗了一次 macOS runner（约 2 分钟），然后删 tag 重打，又跑了一次。
+
+**GitHub 的免费额度是公共资源，浪费一次就少一次。**
+所以有了 `preflight.sh`：**它不通过，绝不打 tag。**
+
+（这段只写一次，以后不再念叨。）

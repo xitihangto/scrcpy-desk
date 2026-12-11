@@ -197,15 +197,89 @@ final class AppModel: ObservableObject {
     private var firstOneLogged = false
     /// 已经探测过 Wi-Fi 的 USB 设备（本轮掉线周期内只探测一次）
     /// 设备栏的"总状态"——一切判断以它为准（有无 USB、有无 WiFi 绿字、是否已探测过）
+    /// 设备栏的总参数。**这台设备的一切已知信息都在这里**，
+    /// 界面与提示一律从这里读，不要去 known / record / 局部变量里另取一份。
     private struct DevicePresence {
+        // ——— 链路状态 ———
         var hasUSB = false
         var hasWifi = false          // 绿字：adb 里有这台机器的无线链路
-        var probed = false           // 这一轮插着期间是否已探测过 WiFi
-        var lastIP = ""
-        var name = ""                // 显示名，用于提示
-        var isTV = false             // 电视（含机顶盒/投影等非手机大屏设备）
-        var isPicked = false         // 用户是否已选定这台（选中状态也属于总参数）
         var isOnline = false         // 当前是否在线，"在不在"一律看它
+
+        // ——— 设备参数（识别到的就一次性写全，不分批） ———
+        var serial = ""              // SN
+        var brand = ""
+        var model = ""
+        var market = ""              // HUAWEI P50
+        var android = ""
+        var lastIP = ""
+        var name = ""                // 显示名（拼好的） 
+        var isTV = false             // 电视（含机顶盒/投影等非手机大屏设备）
+
+        // ——— 交互/流程状态 ———
+        var probed = false           // 这一轮插着期间是否已探测过 WiFi
+        var isPicked = false         // 用户是否已选定这台
+
+        /// 从一份识别结果整块灌进来（一次性写完，避免"分批写入→界面先看到半截"）
+        mutating func apply(_ k: KnownDevice, displayName: String) {
+            if !k.serial.isEmpty { serial = k.serial }
+            if !k.brand.isEmpty { brand = k.brand }
+            if !k.model.isEmpty { model = k.model }
+            if let mk = k.market, !mk.isEmpty { market = mk }
+            if !k.android.isEmpty { android = k.android }
+            if !k.lastIP.isEmpty { lastIP = k.lastIP }
+            if (k.isTV ?? false) { isTV = true }
+            if !displayName.isEmpty { name = displayName }
+        }
+    }
+
+    /// 用当前设备列表把总参数的"骨架"建起来（链路状态 + 已知参数），
+    /// 让界面一显示设备就能立刻响应「选用」，不必等下一次轮询。
+    private func seedPresence(_ list: [Device]) {
+        var usbKeys = Set<String>()
+        var wifiKeys = Set<String>()
+        var ipByKey: [String: String] = [:]
+        for d in list where d.online {
+            let key = deviceKey(d)
+            if d.isUSB {
+                usbKeys.insert(key)
+            } else {
+                wifiKeys.insert(key)
+                let ip = String(d.serial.split(separator: ":").first ?? "")
+                if !ip.isEmpty { ipByKey[key] = ip }
+            }
+        }
+        debugLog("[seedPresence] 输入 list=\(list.map { "\($0.serial):\($0.state)" }.joined(separator: ",")) 已报过=\(announcedKeys.sorted().joined(separator: ","))")
+        var seen = Set<String>()
+        for key in usbKeys.union(wifiKeys) {
+            seen.insert(key)
+            let isNew = !announcedKeys.contains(key)   // 只看"这一轮报过没"，与 presence 是否存在无关
+            var st = presence[key] ?? DevicePresence()
+            st.hasUSB = usbKeys.contains(key)
+            st.hasWifi = wifiKeys.contains(key)
+            st.isOnline = true
+            if let ip = ipByKey[key] { st.lastIP = ip }
+            if let d = list.first(where: { deviceKey($0) == key }) {
+                if let k = known[key] ?? known.values.first(where: { $0.serial == key || $0.lastIP == ipByKey[key] }) {
+                    st.apply(k, displayName: displayName(for: d))
+                } else {
+                    st.name = displayName(for: d)
+                }
+            }
+            presence[key] = st
+            debugLog("[seedPresence] key=\(key) isNew=\(isNew) hasUSB=\(st.hasUSB) hasWifi=\(st.hasWifi) name=\(st.name)")
+            // 新出现的设备立刻打"列表加入"日志（不依赖后续轮询的变化检测）
+            if isNew {
+                announcedKeys.insert(key)
+                let n = nameFor(serial: key, fallback: st.name)
+                let icon = st.isTV ? "🖥" : "📱"
+                let kind = st.isTV ? "电视/盒子" : "手机/平板"
+                append("\(icon) 列表加入已识别设备（\(kind)）：\(n)")
+            }
+        }
+        for key in presence.keys where !seen.contains(key) {
+            presence.removeValue(forKey: key)
+        }
+        lastRowCount = presence.count
     }
 
     /// 从总参数推导"有没有已选定的设备"
@@ -216,6 +290,9 @@ final class AppModel: ObservableObject {
     /// 上一轮"设备栏行数"（合并后的行数）。行数变化也属于总变量的一部分，
     /// 单独记一份方便在误合并/漏合并时排查。
     private var lastRowCount = 0
+    /// 本轮已经打过「列表加入已识别设备」的设备 key（避免同一轮重复报，
+    /// 也避免"识别过程抢先写 presence"导致漏报）
+    private var announcedKeys: Set<String> = []
 
     init() {
         ready = Tools.isReady
@@ -676,6 +753,7 @@ final class AppModel: ObservableObject {
         // 关键：总状态也要清空 —— 否则扫描出来的还是老设备，
         // 会被当成"已存在"而不发「列表加入设备」，用户看不到设备重新出现的过程
         presence.removeAll()
+        announcedKeys.removeAll()
         // 重新探测不需要"启动服务"阶段（server 已经在跑），直接进扫描
         scanPhase = "正在扫描，发现 0 台设备"
         // 再刷新设备（USB 总线 + 记录对齐）+ 强制扫描局域网
@@ -944,8 +1022,11 @@ final class AppModel: ObservableObject {
     ///   ② 只有一台在线 → 自动选它
     ///   ③ 多台且没人被标记 → nil（界面显示「请选择」）
     var activeSerial: String? {
-        // ① 从总参数读"谁被选中了、且在线"
-        var picked: String?
+        // ① 从总参数读"谁被选中了、且在线"。
+        //    双在线时同一台机器有两条链路，优先返回**无线那条**（与 1 号卡的 primary 一致），
+        //    否则返回哪条取决于 devices 的遍历顺序，界面会不稳定。
+        var pickedWireless: String?
+        var pickedAny: String?
         var onlineSerials: [String] = []
         for d in devices {
             let k = deviceKey(d)
@@ -953,13 +1034,28 @@ final class AppModel: ObservableObject {
             let on = st?.isOnline ?? d.online
             guard on else { continue }
             onlineSerials.append(d.serial)
-            if st?.isPicked == true, picked == nil { picked = d.serial }
+            guard st?.isPicked == true else { continue }
+            if !d.isUSB, pickedWireless == nil {
+                pickedWireless = d.serial
+            }
+            if pickedAny == nil { pickedAny = d.serial }
         }
-        if let p = picked { return p }
+        if let p = pickedWireless ?? pickedAny { return p }
         // ② 只有一台在线 → 就是它（一台 offline + 一台在线，应当自动选在线那台）
         if onlineSerials.count == 1 { return onlineSerials[0] }
         // ③ 多台且没人被标记
         return nil
+    }
+
+    /// UI 专用：这一行（合并后的设备）是否处于"已选定"状态。
+    /// 与 win 版一致 —— USB/WiFi 任一链路命中 presence.isPicked 就算选中，
+    /// 不依赖 activeSerial 返回的是哪条链路（那是投屏目标，规则不同）。
+    func isPicked(_ m: MergedDevice) -> Bool {
+        func hit(_ d: Device?) -> Bool {
+            guard let d, d.online else { return false }
+            return presence[deviceKey(d)]?.isPicked == true
+        }
+        return hit(m.usb) || hit(m.wireless) || hit(m.other)
     }
 
     /// 多台在线但用户还没选
@@ -987,7 +1083,9 @@ final class AppModel: ObservableObject {
         }
         // 不在这里直接写 hint —— 交给 updateHint() 统一按总参数推导，
         // 否则会出现"已选用 xxx"→"2 台在线，请选一台"→"已选定"的闪现。
-        append("👆 手动选用 \(serial)")
+        // 日志里用设备名（market 优先，代号兜底），别让用户看到 IP / 序列号
+        let shown = nameFor(serial: snKey, fallback: dev.map { displayName(for: $0) } ?? serial)
+        append("👆 手动选用 \(shown)")
         if !demo {
             refresh()
             updateHint()
@@ -1147,12 +1245,12 @@ final class AppModel: ObservableObject {
             st.hasWifi = wifiKeys.contains(key)
             st.isOnline = true      // 这一轮出现过且在线的才会走到这里
             // isPicked 只由"用户点选用"来写（见 choose），这里不回写，避免与 activeSerial 形成循环
-            if let d = list.first(where: { deviceKey($0) == key }) {
+            // 设备参数一次性整块灌进总参数（型号/market/Android/SN/IP/电视标记）
+            if let d = list.first(where: { deviceKey($0) == key }),
+               let k = known[key] ?? known.values.first(where: { $0.serial == key || $0.lastIP == wifiIPs[key] }) {
+                st.apply(k, displayName: displayName(for: d))
+            } else if let d = list.first(where: { deviceKey($0) == key }) {
                 st.name = displayName(for: d)
-            }
-            // 电视判定：优先用 known 里记下的结果
-            if let k = known[key] ?? known.values.first(where: { $0.serial == key }) {
-                st.isTV = (k.isTV ?? false)
             }
             if let ip = wifiIPs[key] { st.lastIP = ip }
             // 无线掉了（原本有、现在没有）→ 清掉"已探测"标记，允许下一轮重新探测重连
@@ -2153,6 +2251,9 @@ final class AppModel: ObservableObject {
                     self.main {
                         self.devices = list
                         self.identifyOnline(list)
+                        // 同一帧把总参数也建好：否则设备刚显示、presence 还是空的，
+                        // 这一瞬间点「选用」会无效（要等下一次轮询才生效）。
+                        self.seedPresence(list)
                         if let h = pendingHint { self.hint = h }
                         self.redetecting = false
                         self.identifying = false
@@ -2212,10 +2313,14 @@ final class AppModel: ObservableObject {
         if meta.brand.isEmpty && meta.model.isEmpty && meta.market.isEmpty {
             return
         }
-        known[key] = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
-                                 market: meta.market.isEmpty ? nil : meta.market,
-                                 android: meta.android, lastIP: ip, lastSeen: Self.stamp(),
-                                 isTV: meta.isTV)
+        let kd = KnownDevice(serial: key, brand: meta.brand, model: meta.model,
+                             market: meta.market.isEmpty ? nil : meta.market,
+                             android: meta.android, lastIP: ip, lastSeen: Self.stamp(),
+                             isTV: meta.isTV)
+        known[key] = kd
+        // 注意：这里**不写 presence**。总参数统一由 seedPresence（设备上屏时）
+        // 和 checkUSBWifi（每轮轮询）负责，避免识别过程抢先写入导致
+        // "设备已经算存在、seedPresence 就不再打『列表加入』日志"的不一致。
         guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -2259,8 +2364,15 @@ final class AppModel: ObservableObject {
             let parts = [k.brand, k.model].filter { !$0.isEmpty }
             return parts.isEmpty ? dev.serial : parts.joined(separator: " ")
         }
+        // 关键：先按"设备唯一 key（SN）"查，再退回按 serial 查。
+        // 否则 known 里若有一条只有 model 没有 market 的 ip:port 记录，
+        // 会盖过 SN 那条正确的记录，界面就显示成 ABR-AL00 而不是 HUAWEI P50。
+        let key = deviceKey(dev)
+        if let k = known[key] { return compose(k) }
         if let k = known[dev.serial] { return compose(k) }
-        if let k = known.values.first(where: { $0.serial == dev.serial || $0.lastIP == ip }) { return compose(k) }
+        if let k = known.values.first(where: { $0.serial == dev.serial || $0.serial == key || (!ip.isEmpty && $0.lastIP == ip) }) {
+            return compose(k)
+        }
         return dev.model.isEmpty ? dev.serial
                                     : dev.model.replacingOccurrences(of: "_", with: "-")
     }
@@ -2374,10 +2486,8 @@ final class AppModel: ObservableObject {
                 return "✅ 投屏已启动：\(line[r.upperBound...])"
             }
         }
-        // 画面尺寸
-        if let r = line.range(of: "INFO: Texture: ") {
-            return "📺 画面尺寸 \(line[r.upperBound...])"
-        }
+        // 画面尺寸：scrcpy 的 stdout 不是终端时是块缓冲，这条日志会憋到进程退出才出来，
+        // 显示出来就是"投屏结束才有尺寸"，纯属误导。直接丢弃。
         // 致命错误才提示（其余一律不显示）
         if line.contains("ERROR:") {
             return "❌ " + line.replacingOccurrences(of: "ERROR: ", with: "")

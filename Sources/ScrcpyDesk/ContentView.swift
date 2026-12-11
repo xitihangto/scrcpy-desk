@@ -1168,7 +1168,8 @@ struct ContentView: View {
             if model.selectableDevices.count > 1 {
                 let prim = m.primary
                 let primSerial = prim.serial
-                let picked = model.activeSerial == primSerial
+                // 选中判断直接问总参数（USB/WiFi 任一链路命中即算选中），与 win 一致
+                let picked = model.isPicked(m)
                 Button(picked ? "已选" : "选用") { model.choose(primSerial) }
                     .buttonStyle(picked ? AnyButtonStyle(PickedCapsuleStyle())
                                         : AnyButtonStyle(PillButtonStyle(compact: true)))
