@@ -116,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 退出时别把 scrcpy 子进程留在后台
     func applicationWillTerminate(_ notification: Notification) {
-        model?.stopScrcpy()
+        // 退出时彻底清理：停投屏 + 关 adb server（释放设备连接，避免和别的电脑抢设备）
+        model?.shutdownAndKillServer()
     }
 }
