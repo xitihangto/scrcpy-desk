@@ -1129,7 +1129,10 @@ struct ContentView: View {
                         .foregroundStyle(Theme.bad)
                 }
             }
-            .frame(width: iconWidth(for: m), alignment: iconCount(for: m) >= 2 ? .leading : .center)
+            // 单图标：固定 18pt 居中，保证所有行图标对齐
+            // 双图标：不设固定宽度，让两个图标自然撑开（否则会多出空白，wifi 后面像是多了个空格）
+            .frame(width: iconCount(for: m) >= 2 ? nil : 18,
+                   alignment: iconCount(for: m) >= 2 ? .leading : .center)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(model.displayName(for: d))
@@ -1140,9 +1143,9 @@ struct ContentView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
-                    Text(verbatim: (k.model.isEmpty ? "" : "\(k.model) · ")
-                            + "SN \(k.serial)" + (k.android.isEmpty ? "" : " · Android \(k.android)"))
+                let sub = model.subtitle(for: d)
+                if !sub.isEmpty {
+                    Text(verbatim: sub)
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1291,8 +1294,14 @@ struct ContentView: View {
                     .padding(8)
                 }
                 .onChange(of: model.log.count) { count in
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(max(0, count - 1), anchor: .bottom)
+                    // 日志一有变化就滚到底部（下一帧再滚，保证新行已经渲染出来，
+                    // 否则会"滚到旧的最后一行"，看起来半滚不滚）。
+                    // 没有变化时不做任何事，用户自己滚动不受干扰。
+                    guard count > 0 else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(count - 1, anchor: .bottom)
+                        }
                     }
                 }
             }

@@ -69,3 +69,18 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "（签名失败
 echo "✅ 构建完成: $APP"
 echo "   架构: $(file "$BIN/ScrcpyDesk" | sed 's/.*: //' | cut -d, -f1)"
 du -sh "$APP"
+
+# 调试版（慢扫描）：只在 /Applications 生成，不进 dist、不进 git、不影响发版。
+# 用途：把扫描拖到约 6 秒，让平时一闪而过的时序问题肉眼可见。
+SLOW_APP="/Applications/ScrcpyDesk-slow.app"
+if [ -w /Applications ]; then
+  rm -rf "$SLOW_APP"
+  cp -R "$APP" "$SLOW_APP"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName ScrcpyDesk-slow" "$SLOW_APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName ScrcpyDesk-slow" "$SLOW_APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.xitihangto.ScrcpyDesk.slow" "$SLOW_APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$SLOW_APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :LSEnvironment:SLOW_SCAN_SECONDS string 6" "$SLOW_APP/Contents/Info.plist" 2>/dev/null || true
+  codesign --force --deep -s - "$SLOW_APP" >/dev/null 2>&1 || true
+  echo "   → ${SLOW_APP}（调试版·慢扫描，目标 6 秒）"
+fi
