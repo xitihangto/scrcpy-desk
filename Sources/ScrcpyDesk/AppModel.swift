@@ -8,6 +8,24 @@ extension Notification.Name {
 
 // MARK: - 数据模型
 
+/// 显示名的**唯一**拼法（与 Windows 端 composeDisplayName 规则一致）：
+/// market 优先 —— 已带品牌就直接用，不带品牌则补上 brand；
+/// market 为空退回 brand + model；全空返回 fallback。
+///
+/// 以前这里有六处各拼各的，其中「扫描确认无线设备」那一处漏了去重，
+/// 会把 brand「HUAWEI」+ market「HUAWEI P50」拼成「HUAWEI HUAWEI P50」，
+/// 上屏那一帧先显示错名、约 1 秒后才被后续识别纠正 —— 表现为设备名跳变。
+func composeDisplayName(brand: String, model: String, market: String, fallback: String) -> String {
+    let mk = market.trimmingCharacters(in: .whitespaces)
+    let br = brand.trimmingCharacters(in: .whitespaces)
+    if !mk.isEmpty {
+        if br.isEmpty { return mk }
+        return mk.lowercased().hasPrefix(br.lowercased()) ? mk : "\(br) \(mk)"
+    }
+    let parts = [br, model].filter { !$0.isEmpty }
+    return parts.isEmpty ? fallback : parts.joined(separator: " ")
+}
+
 struct Device: Identifiable, Hashable {
     let serial: String
     let state: String
@@ -54,12 +72,8 @@ struct DiscoveredDevice: Identifiable, Hashable {
     var verified: Bool { state == "device" }
 
     var title: String {
-        if !market.isEmpty {
-            return market.lowercased().hasPrefix(brand.lowercased())
-                ? market : [brand, market].filter { !$0.isEmpty }.joined(separator: " ")
-        }
-        let vendor = [brand, model].filter { !$0.isEmpty }.joined(separator: " ")
-        if !vendor.isEmpty { return vendor }
+        let n = composeDisplayName(brand: brand, model: model, market: market, fallback: "")
+        if !n.isEmpty { return n }
         if !serial.isEmpty { return "序列号 \(serial)" }
         if state == "unauthorized" { return "未授权设备" }
         return "未识别的设备"
@@ -2184,8 +2198,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                                          lastSeen: Self.stamp(), isTV: meta.isTV)
                     let key = sn.isEmpty ? addr : sn
                     var st = self.presence[key] ?? DevicePresence()
-                    st.apply(kd, displayName: [meta.brand, meta.market.isEmpty ? meta.model : meta.market]
-                        .filter { !$0.isEmpty }.joined(separator: " "))
+                    st.apply(kd, displayName: composeDisplayName(
+                        brand: meta.brand, model: meta.model, market: meta.market, fallback: ""))
                     st.hasWifi = true
                     st.isOnline = true
                     self.presence[key] = st
@@ -2790,16 +2804,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 识别到的参数直接进总参数，一个都不丢。
         // 只用 SN 作为 key（设备身份一律认 SN），不再额外写一份 ip:port key ——
         // 否则同一台设备会有两条记录，界面上重复显示。
-        // market 一般已带品牌（"HUAWEI P50"），别再拼一次 brand
-        let displayName: String = {
-            let mk = meta.market.trimmingCharacters(in: .whitespaces)
-            let br = meta.brand.trimmingCharacters(in: .whitespaces)
-            if !mk.isEmpty {
-                return mk.lowercased().hasPrefix(br.lowercased()) ? mk
-                    : [br, mk].filter { !$0.isEmpty }.joined(separator: " ")
-            }
-            return [br, meta.model].filter { !$0.isEmpty }.joined(separator: " ")
-        }()
+        let displayName = composeDisplayName(brand: meta.brand, model: meta.model,
+                                             market: meta.market, fallback: "")
         // 固化「地址 → SN」映射：这是唯一允许的"从地址得到 SN"的途径（连接设备读到的）
         if !serial.isEmpty, !meta.sn.isEmpty {
             serialAlias[serial] = meta.sn
@@ -2847,11 +2853,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 都取不到才退回缓存里的旧名字。避免"识别 market 之前就固化成 ABR-AL00"。
     private func nameFor(serial: String, fallback: String) -> String {
         if let st = presence[serial] ?? presence.values.first(where: { $0.serial == serial }) {
-            let m = st.market
-            if !m.isEmpty {
-                return m.lowercased().hasPrefix(st.brand.lowercased()) ? m : [st.brand, m].filter { !$0.isEmpty }.joined(separator: " ")
-            }
-            let n = [st.brand, st.model].filter { !$0.isEmpty }.joined(separator: " ")
+            let n = composeDisplayName(brand: st.brand, model: st.model, market: st.market, fallback: "")
             if !n.isEmpty { return n }
         }
         return fallback.isEmpty ? "有一台设备" : fallback
@@ -2868,13 +2870,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             ? String(dev.serial.split(separator: ":").first ?? "")
             : ""
         func compose(_ k: KnownDevice) -> String {
-            let m = k.market ?? ""
-            if !m.isEmpty {
-                // market 一般已经带品牌（"HUAWEI P50"），品牌重复就别再拼一次
-                return m.lowercased().hasPrefix(k.brand.lowercased()) ? m : [k.brand, m].filter { !$0.isEmpty }.joined(separator: " ")
-            }
-            let parts = [k.brand, k.model].filter { !$0.isEmpty }
-            return parts.isEmpty ? dev.serial : parts.joined(separator: " ")
+            composeDisplayName(brand: k.brand, model: k.model,
+                               market: k.market ?? "", fallback: dev.serial)
         }
         // 总参数里查（按 SN 归一的 key）
         let key = deviceKey(dev)
@@ -2893,11 +2890,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     func displayTitle(for dev: DiscoveredDevice) -> String {
         if !dev.title.hasPrefix("未知") && !dev.title.hasPrefix("序列号") { return dev.title }
         func compose(_ k: KnownDevice) -> String {
-            let m = k.market ?? ""
-            if !m.isEmpty {
-                return m.lowercased().hasPrefix(k.brand.lowercased()) ? m : [k.brand, m].filter { !$0.isEmpty }.joined(separator: " ")
-            }
-            return "\(k.brand) \(k.model)"
+            composeDisplayName(brand: k.brand, model: k.model, market: k.market ?? "", fallback: "")
         }
         if let st = presence.values.first(where: { !$0.serial.isEmpty && $0.serial == dev.serial }) {
             let k = KnownDevice(serial: st.serial, brand: st.brand, model: st.model,
@@ -2963,15 +2956,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let knownSt = target.flatMap { m in self.presence[m.serial] ?? self.presence.values.first(where: { $0.serial == m.serial }) }
             let pn: String = {
                 guard let st = knownSt else { return "" }
-                let k = KnownDevice(serial: st.serial, brand: st.brand, model: st.model,
-                                    market: st.market.isEmpty ? nil : st.market,
-                                    android: st.android, lastIP: st.lastIP, lastSeen: "", isTV: st.isTV)
-                let mk = (k.market ?? "").trimmingCharacters(in: .whitespaces)
-                if !mk.isEmpty {
-                    return mk.lowercased().hasPrefix(k.brand.lowercased()) ? mk
-                        : [k.brand, mk].filter { !$0.isEmpty }.joined(separator: " ")
-                }
-                return ""
+                return composeDisplayName(brand: st.brand, model: st.model,
+                                          market: st.market, fallback: "")
             }()
             // 先记下"这条错误是不是编码器问题"，收尾时用它区分「不支持编码」和「真掉线」
             if Self.isCodecFailure(line) {
