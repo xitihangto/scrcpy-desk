@@ -2110,9 +2110,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         discovered = []
         // 文案统一成「正在扫描，发现 N 台设备…」，N 跟着真实计数走
         let usbSNs = Set(Self.adbDevices(adbBin).filter { $0.isUSB && $0.online }.map { $0.serial })
-        // TCP 扫描阶段 N 从 0 起（不提前把 USB 算进来，避免阶段切换时数字跳变）；
-        // 进入"真网段 adb 确认"阶段时再把 USB 数作为起点。
-        scanDeviceCount = 0
+        // N 从**第一帧**起就是 USB 台数：USB 在扫描开始前就已全部确定，不存在"提前剧透"。
+        // （以前开场显示 0、等 TCP 扫完再一次性改成 USB 数，阶段切换时 N 会一次跳好几台。）
+        scanDeviceCount = usbSNs.count
+        debugLog("[N] 扫描开场 N=\(usbSNs.count)（USB 台数，第一帧就是它，之后只 +1）")
         firstZeroAt = Date()
         firstOneLogged = false
         // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是 scanDeviceCount，
@@ -2141,9 +2142,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //    以前只把 USB 台数当「发现 N 台」的计数用，上屏那一帧的设备栏和总参数
             //    都不含 USB，界面的有线标记要等上屏后第一轮轮询才补上。
             var usbDevs: [Device] = []
+            // 本轮 USB 设备的**读到的 SN**（读不到才退回 adb 序列号），供后面无线侧判重用。
+            var usbReadSNs = Set<String>()
             for d in preList where d.isUSB && d.online {
                 let meta = self.fetchMeta(serial: d.serial)
                 let sn = meta.sn.isEmpty ? d.serial : meta.sn
+                if !sn.isEmpty { usbReadSNs.insert(sn) }
                 if !sn.isEmpty {
                     // 显示名一律走 rememberMeta：它带「market 已含品牌就不重复拼」的去重逻辑。
                     // 手写 [brand, market] 拼接会得到「HUAWEI HUAWEI P50」这种重复品牌名，
@@ -2183,19 +2187,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             self.debugLog("[僵尸判定后] liveHits=\(liveHits.count) 个：\(liveHits.joined(separator: ", "))")
 
             // ③ 只对真网段做 adb 确认，边确认边涨 N（N = USB 数 + 已确认的新设备数，只增不减）
-            // 到这里才把 USB 数作为 N 的起点（TCP 阶段一直是 0）
-            self.main {
-                self.scanDeviceCount = usbSNs.count
-                self.scanPhase = "正在扫描，发现 \(usbSNs.count) 台设备"
-            }
+            // N 的起点在扫描开场就已设成 USB 台数，这里不再重设（同一个值重设没有意义）。
             var counted = 0
-            var snSeen = usbSNs
+            // 判重集合用**读到的 SN**（与 Windows 端一致）：无线侧比对的也是读到的 SN，
+            // 两侧口径必须相同。个别设备的 adb USB 序列号与 getprop 报的 SN 不一致，
+            // 拿 adb 序列号去比就会把同一台机器多算一台。
+            var snSeen = usbReadSNs
             for ip in liveHits {
                 let addr = "\(ip):\(port)"
                 _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
                 let meta = self.fetchMeta(serial: addr)
                 let sn = meta.sn
                 let dup = !sn.isEmpty && snSeen.contains(sn)
+                if dup {
+                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入")
+                }
                 if !dup {
                     counted += 1
                     if !sn.isEmpty { snSeen.insert(sn) }
@@ -2218,6 +2224,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     st.isOnline = true
                     self.presence[key] = st
                     let n = usbSNs.count + counted
+                    self.debugLog("[N] 确认新设备 \(addr) SN=\(sn) → N=\(n)")
                     self.main {
                         self.scanDeviceCount = n
                         self.scanPhase = "正在扫描，发现 \(n) 台设备"
