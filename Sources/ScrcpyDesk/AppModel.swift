@@ -857,7 +857,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                         // 预热→扫描切换**一次性完成**：清预热标志 + 设扫描文案，同一帧，无中间态
                         self.warmingUp = false
                         self.scanPhase = "正在扫描，发现 0 台设备"
-                        self.startScan(reason: "🌐 正在扫描局域网和 USB 设备…", prefilledHits: prefilled)
+                        self.startScan(reason: "🔍 正在扫描局域网和 USB 设备…", prefilledHits: prefilled)
                     }
                 }
             }
