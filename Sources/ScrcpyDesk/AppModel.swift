@@ -100,7 +100,7 @@ struct DiscoveredDevice: Identifiable, Hashable {
         switch state {
         case "device": break
         case "unauthorized": parts.append("需要在手机上点「允许 USB 调试」")
-        case "端口未开": parts.append("端口不通，可能锁屏了")
+        case "端口未开": parts.append("端口不通，设备可能休眠了")
         default: parts.append(state)
         }
         return parts.joined(separator: " · ")
@@ -215,6 +215,8 @@ final class AppModel: ObservableObject {
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
     @Published var wakeHint = false           // 设备失联/端口不通 → 很可能息屏了
+    /// wakeHint 为 true 时界面底部那句提示的正文（按设备类型说话，见 unreachableTexts）
+    private var wakeHintText = ""
     @Published var wiredFallback = false      // 无线不可用 → 改走 USB 有线投屏
     @Published var wiredReason = ""
 
@@ -265,6 +267,12 @@ final class AppModel: ObservableObject {
     private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
     private var serialAlias: [String: String] = [:]
+    /// 地址（ip:port 或 USB 序列号）→ 上次识别到的「是不是电视/盒子」。
+    /// 只在内存，**不落盘**；startScan 清 presence 时不清它（与 serialAlias 同理），
+    /// 这样「上次认得出、这次连不上」的设备，提示文案还能说对话。重置 App 时清空。
+    private var lastKnownIsTV: [String: Bool] = [:]
+    /// 本轮扫描里「端口通但 adb 连不上 / 读不到 SN」的地址，供收尾提示用。
+    private var pendingUnreachable: [String] = []
     /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
     /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
     private var zombiePrefixes: Set<String> = []
@@ -552,7 +560,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         for serial in dead {
             _ = Shell.run(adbBin, ["disconnect", serial], timeout: Timeout.adbShort)
             debugLog("[掉线] \(serial) 端口不通，已断开（提示统一由轮询根据 presence 发）")
-            main { self.wakeHint = true }
+            main {
+                self.wakeHint = true
+                self.wakeHintText = self.unreachableTexts(for: dead).hint
+            }
         }
         return Self.adbDevices(adbBin).filter { !Self.isNoiseSerial($0.serial) }
     }
@@ -915,6 +926,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         serialAlias.removeAll()
         announcedKeys.removeAll()
         pendingUSBDevices = []
+        pendingUnreachable = []
         if isInitial {
             warmingUp = true
             scanPhase = "正在预热，请稍后"
@@ -1006,7 +1018,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 }
             }
             self.syncTarget()
-            if !onlineWireless.isEmpty { self.wakeHint = false }
+            if !onlineWireless.isEmpty { self.wakeHint = false; self.wakeHintText = "" }
             self.updateHint()
         }
         main { self.booted = true; self.updateHint() }
@@ -1378,7 +1390,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
-            hint = "手机可能锁屏了，解锁后重试"
+            hint = wakeHintText.isEmpty ? "设备可能息屏或休眠了，唤醒后重试" : wakeHintText
             return
         }
         if wiredFallback, !wirelessDevices.isEmpty { wiredFallback = false; wiredReason = "" }
@@ -1976,9 +1988,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         mdnsSerials = []
         devices = []
         presence.removeAll()     // 总状态同步清空
+        lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
+        pendingUnreachable = []
         wiredFallback = false
         wiredReason = ""
         wakeHint = false
+        wakeHintText = ""
         userDisconnected = false
         log.removeAll()
         for serial in toDisconnect { append("已断开 \(displayAddr(serial))") }
@@ -2166,6 +2181,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         devices = []                // 先清空，扫完再列
         presence.removeAll()        // 总状态同步清空
         pendingUSBDevices = []
+        pendingUnreachable = []
         scanStartAt = Date()
         rawScanned = 0
         display75At = nil
@@ -2225,6 +2241,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 let meta = self.fetchMeta(serial: d.serial)
                 let sn = meta.sn.isEmpty ? d.serial : meta.sn
                 if !sn.isEmpty { usbReadSNs.insert(sn) }
+                self.lastKnownIsTV[d.serial] = meta.isTV
                 if !sn.isEmpty {
                     // 显示名一律走 rememberMeta：它带「market 已含品牌就不重复拼」的去重逻辑。
                     // 手写 [brand, market] 拼接会得到「HUAWEI HUAWEI P50」这种重复品牌名，
@@ -2270,45 +2287,51 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 两侧口径必须相同。个别设备的 adb USB 序列号与 getprop 报的 SN 不一致，
             // 拿 adb 序列号去比就会把同一台机器多算一台。
             var snSeen = usbReadSNs
+            var unreachable: [String] = []
             for ip in liveHits {
                 let addr = "\(ip):\(port)"
                 _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
                 let meta = self.fetchMeta(serial: addr)
                 let sn = meta.sn
-                let dup = !sn.isEmpty && snSeen.contains(sn)
-                if dup {
-                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入")
+                // N 只数「真正连上并读到 SN」的设备：端口开着但 adb 连不上（设备息屏/休眠）
+                // **不算一台**。否则文案说「发现 4 台」、设备栏只有 3 行，普通人只会觉得 App 出错。
+                // 这类地址记进 unreachable，收尾时给一句按设备类型说的提示。
+                guard !sn.isEmpty else {
+                    unreachable.append(addr)
+                    self.debugLog("[N] \(addr) 端口通但连不上/读不到 SN，不计入")
+                    continue
                 }
-                if !dup {
-                    counted += 1
-                    if !sn.isEmpty { snSeen.insert(sn) }
-                    // 固化「地址 → SN」映射（唯一合法的从地址得到 SN 的途径）。
-                    // 少了这句，后续 deviceKey(ip:port) 查不到 SN，会退化成 ip:port 作 key，
-                    // 导致同一台设备出现两行（在线 ip:port 行 + 离线 SN 行）。
-                    if !sn.isEmpty {
-                        self.serialAlias[addr] = sn
-                    }
-                    // 拿到的参数一个都不丢：直接进总参数
-                    let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
-                                         market: meta.market.isEmpty ? nil : meta.market,
-                                         android: meta.android, lastIP: ip,
-                                         lastSeen: Self.stamp(), isTV: meta.isTV)
-                    let key = sn.isEmpty ? addr : sn
-                    var st = self.presence[key] ?? DevicePresence()
-                    st.apply(kd, displayName: composeDisplayName(
-                        brand: meta.brand, model: meta.model, market: meta.market, fallback: ""))
-                    st.hasWifi = true
-                    st.isOnline = true
-                    self.presence[key] = st
-                    let n = usbSNs.count + counted
-                    self.debugLog("[N] 确认新设备 \(addr) SN=\(sn) → N=\(n)")
-                    self.main {
-                        self.scanDeviceCount = n
-                        // 只更新真实计数；显示计数由它自己一拍一拍追，文案不直接跳
-                        self.kickShownTicker(epoch: epoch)
-                    }
+                if snSeen.contains(sn) {
+                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入")
+                    continue
+                }
+                counted += 1
+                snSeen.insert(sn)
+                // 固化「地址 → SN」映射（唯一合法的从地址得到 SN 的途径）。
+                // 少了这句，后续 deviceKey(ip:port) 查不到 SN，会退化成 ip:port 作 key，
+                // 导致同一台设备出现两行（在线 ip:port 行 + 离线 SN 行）。
+                self.serialAlias[addr] = sn
+                self.lastKnownIsTV[addr] = meta.isTV
+                // 拿到的参数一个都不丢：直接进总参数
+                let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
+                                     market: meta.market.isEmpty ? nil : meta.market,
+                                     android: meta.android, lastIP: ip,
+                                     lastSeen: Self.stamp(), isTV: meta.isTV)
+                var st = self.presence[sn] ?? DevicePresence()
+                st.apply(kd, displayName: composeDisplayName(
+                    brand: meta.brand, model: meta.model, market: meta.market, fallback: ""))
+                st.hasWifi = true
+                st.isOnline = true
+                self.presence[sn] = st
+                let n = usbSNs.count + counted
+                self.debugLog("[N] 确认新设备 \(addr) SN=\(sn) → N=\(n)")
+                self.main {
+                    self.scanDeviceCount = n
+                    // 只更新真实计数；显示计数由它自己一拍一拍追，文案不直接跳
+                    self.kickShownTicker(epoch: epoch)
                 }
             }
+            self.main { self.pendingUnreachable = unreachable }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
             //   ① 扫描进度条补满到 100%（2 秒打底，真实更久就按真实）
             //   ② 尾声显示「正在结束扫描」
@@ -2625,6 +2648,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             st.isTV = true
             presence[serial] = st
         }
+        lastKnownIsTV[serial] = true
         debugLog("[电视判定] \(serial) 判定为电视（features）")
     }
 
@@ -2698,6 +2722,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             d.model = meta.model
             d.market = meta.market
             d.android = meta.android
+            lastKnownIsTV[addr] = meta.isTV
             // 传原始地址 addr（ip:port），不是 SN —— 这样 rememberMeta 才能建
             // 「地址 → SN」的映射，之后 deviceKey(ip:port) 才能归到 SN。
             main { self.rememberMeta(meta, serial: addr, ip: ip) }
@@ -2716,6 +2741,34 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         } else {
             discovered.append(dev)
         }
+    }
+
+    /// 「扫到端口但连不上」的提示文案，按**能确定的设备类型**说话：
+    /// 认得出是手机 → 说锁屏；认得出是电视/盒子 → 说休眠；都认不出 → 不预设类型。
+    /// 类型只来自本次运行里识别过的记录（设备信息不落盘），所以"认不出"是常态，
+    /// 这时宁可说通用话，也不要对着电视盒子喊"解锁手机"。
+    private func unreachableTexts(for addrs: [String]) -> (hint: String, phase: String, tip: String) {
+        var sawTV = false, sawPhone = false
+        for a in addrs {
+            let isTV: Bool
+            if let v = lastKnownIsTV[a] { isTV = v }
+            else if let sn = serialAlias[a], let st = presence[sn] { isTV = st.isTV }
+            else { continue }
+            if isTV { sawTV = true } else { sawPhone = true }
+        }
+        if sawTV && !sawPhone {
+            return ("扫到端口但连不上，设备可能休眠",
+                    "找到设备但连不上（可能休眠）",
+                    "💡 提示：端口能扫到但连不上，设备大概休眠了 —— 唤醒后再试")
+        }
+        if sawPhone && !sawTV {
+            return ("扫到端口但连不上，手机可能锁屏",
+                    "找到设备但连不上（可能锁屏）",
+                    "💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
+        }
+        return ("扫到端口但连不上，设备可能息屏或休眠",
+                "找到设备但连不上（可能休眠）",
+                "💡 提示：端口能扫到但连不上，设备可能息屏或休眠了 —— 唤醒后再试")
     }
 
     /// 扫描收尾：只有 1 台就自动选定；多台则交给用户，默认高亮“上次那台”
@@ -2775,16 +2828,20 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 return
             }
             wakeHint = true
-            pendingHint = "扫到端口但连不上，可能锁屏"
-            scanPhase = "找到设备但连不上（可能锁屏）"
-            append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
+            let t = unreachableTexts(for: pendingUnreachable.isEmpty ? discovered.map(\.addr) : pendingUnreachable)
+            wakeHintText = t.hint
+            pendingHint = t.hint
+            scanPhase = t.phase
+            append(t.tip)
             applyAndFinish()
             return
         }
-        // 有 USB 兜底、但 WiFi 候选一个都连不上：照样提示锁屏，只是不再判成"没发现设备"
+        // 有 USB 兜底、但 WiFi 候选一个都连不上：照样给提示，只是不再判成"没发现设备"
         if ready.isEmpty, !discovered.isEmpty {
+            let t = unreachableTexts(for: pendingUnreachable.isEmpty ? discovered.map(\.addr) : pendingUnreachable)
             wakeHint = true
-            append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
+            wakeHintText = t.hint
+            append(t.tip)
         }
         if ready.count == 1 && !force {
             select(ready[0])
