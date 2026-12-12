@@ -194,8 +194,9 @@ final class AppModel: ObservableObject {
     private var display75At: Date?
     /// 显示值进度钟是否在跑
     private var displayTickerOn = false
-    private var pendingIdentifyIPs: [String] = []
-    private var pendingIdentifyPort: Int = 5555
+    /// 本轮扫描期**已真正连上并读到 SN** 的无线设备。识别阶段直接沿用，不再兜底重试。
+    /// 连不上的地址一律不进这里 —— 探测行不显示它们，只由收尾那句提示承接。
+    private var pendingVerified: [DiscoveredDevice] = []
     /// 真实扫描已结束、但进度条还在补到 100%（此期间 UI 仍需显示进度条）
     @Published var progressFilling = false
     /// 补间开始 0.5 秒后才显示「正在结束扫描…」（避免 75% 处文案就跳）
@@ -927,6 +928,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         announcedKeys.removeAll()
         pendingUSBDevices = []
         pendingUnreachable = []
+        pendingVerified = []
         if isInitial {
             warmingUp = true
             scanPhase = "正在预热，请稍后"
@@ -1873,23 +1875,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         refresh()
     }
 
-    /// 对某一行重新识别（连不上 / 未授权时用）
-    func retryIdentify(_ d: DiscoveredDevice) {
-        if demo { append("🧪 DEMO：重试不执行（模拟设备）"); return }
-        busy = true
-        append("重新识别 \(displayAddr(d.addr)) …")
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            let nd = self.identify(d.ip, port: d.port)
-            self.main {
-                self.upsert(nd)
-                self.busy = false
-                self.append("  → \(nd.verified ? "\(nd.title)（\(nd.state)）" : nd.state)")
-                self.finalizeScan(force: true)
-            }
-        }
-    }
-
     func disconnectWireless() {
         if demo { append("🧪 DEMO：断开动作不执行"); return }
         guard let rec = record else { return }
@@ -1990,6 +1975,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         presence.removeAll()     // 总状态同步清空
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
         pendingUnreachable = []
+        pendingVerified = []
         wiredFallback = false
         wiredReason = ""
         wakeHint = false
@@ -2119,31 +2105,46 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if scanShownCount < scanDeviceCount { scheduleShownStep(epoch: epoch) } else { shownTickerOn = false }
     }
 
-    /// 进入识别文案前：等显示计数追平真实值，**并且**最后一拍已经在屏幕上停满 minShownHold。
-    /// 绝不加速、绝不跳 —— 没追平就顺延，调用方再切「正在识别 N 台设备」。
-    /// 与「进度条 100% 停留」并行：两边都满足才进识别，停留那 1.25 秒通常已覆盖最后一拍的半秒。
-    private func waitShownSettledThen(epoch: Int, _ then: @escaping () -> Void) {
+    /// 串行编排的第一步：等显示计数追上真实值。
+    /// 绝不加速、绝不跳 —— 没追平就顺延；追平后**不再额外等最后一拍的半秒**，
+    /// 直接进 1.25 秒停留期（最后一个数字会在停留期里显示满 1.25 秒）。
+    private func waitShownCaughtUp(epoch: Int, _ then: @escaping () -> Void) {
         let began = Date()
         var logged = false
         func check() {
             guard scanEpoch == epoch else { return }      // 被新一轮扫描顶掉，本轮作废
-            let caughtUp = scanShownCount >= scanDeviceCount
-            let held = shownLastChangeAt.map { Date().timeIntervalSince($0) >= minShownHold } ?? true
-            if caughtUp && held {
-                debugLog(String(format: "[N] 数字已追平并停满 %.1fs（本段等待 %.2fs）",
-                                minShownHold, Date().timeIntervalSince(began)))
+            if scanShownCount >= scanDeviceCount {
+                debugLog(String(format: "[N] 数字已追平（本段等待 %.2fs）", Date().timeIntervalSince(began)))
                 then()
                 return
             }
-            if !caughtUp, !shownTickerOn { kickShownTicker(epoch: epoch) }
+            if !shownTickerOn { kickShownTicker(epoch: epoch) }
             if !logged, Date().timeIntervalSince(began) >= minShownHold {
                 logged = true
-                let why = caughtUp ? "最后一个数字还没停满" : "数字还没追平"
-                debugLog("[N] \(why)，固有流程顺延（显示 \(scanShownCount) / 真实 \(scanDeviceCount)）")
+                debugLog("[N] 数字还没追平，固有流程顺延（显示 \(scanShownCount) / 真实 \(scanDeviceCount)）")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check() }
         }
         check()
+    }
+
+    /// 扫描期连一台设备并把参数读齐。读不到 SN 最多**再试 2 次**（共 3 次尝试）——
+    /// 识别阶段已经不再兜底，扫描期是唯一机会，首次 connect 偶发失败不能直接算连不上。
+    private func connectAndFetchMeta(addr: String)
+        -> (brand: String, model: String, android: String, sn: String, market: String, isTV: Bool) {
+        _ = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+        var meta = fetchMeta(serial: addr)
+        var attempt = 0
+        while meta.sn.isEmpty, attempt < 2 {
+            attempt += 1
+            let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+            let ok = cr.output.lowercased().contains("connected to")
+            debugLog("[扫描重试] \(addr) 第 \(attempt) 次 connect=\(ok)")
+            Thread.sleep(forTimeInterval: ok ? 0.4 : 0.3)
+            if ok { meta = fetchMeta(serial: addr) }
+            if meta.sn.isEmpty { _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort) }
+        }
+        return meta
     }
 
     func startScan(reason: String? = nil, prefilledHits: [String]? = nil) {
@@ -2182,6 +2183,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         presence.removeAll()        // 总状态同步清空
         pendingUSBDevices = []
         pendingUnreachable = []
+        pendingVerified = []
         scanStartAt = Date()
         rawScanned = 0
         display75At = nil
@@ -2288,25 +2290,42 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 拿 adb 序列号去比就会把同一台机器多算一台。
             var snSeen = usbReadSNs
             var unreachable: [String] = []
+            // 本轮**已确认**的无线设备：识别阶段直接沿用，不再对连不上的地址兜底重试。
+            var verified: [DiscoveredDevice] = []
             for ip in liveHits {
                 let addr = "\(ip):\(port)"
-                _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-                let meta = self.fetchMeta(serial: addr)
+                let meta = self.connectAndFetchMeta(addr: addr)
                 let sn = meta.sn
                 // N 只数「真正连上并读到 SN」的设备：端口开着但 adb 连不上（设备息屏/休眠）
                 // **不算一台**。否则文案说「发现 4 台」、设备栏只有 3 行，普通人只会觉得 App 出错。
-                // 这类地址记进 unreachable，收尾时给一句按设备类型说的提示。
+                // 这类地址记进 unreachable，收尾时给一句按设备类型说的提示；探测行不显示它们。
                 guard !sn.isEmpty else {
                     unreachable.append(addr)
+                    if Self.adbDevices(self.adbBin).first(where: { $0.serial == addr })?.state == "unauthorized" {
+                        self.append("\(displayAddr(addr)) 未授权：需要在手机上点「允许 USB 调试」")
+                    }
                     self.debugLog("[N] \(addr) 端口通但连不上/读不到 SN，不计入")
                     continue
                 }
                 if snSeen.contains(sn) {
-                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入")
+                    // 同一台设备（USB 已有，或本轮已确认过）：N 不动。
+                    // 但「地址 → SN」映射**必须照写** —— 少了这句，这台设备的无线地址
+                    // 之后查不到 SN，会退化成 ip:port 作 key，同一台机器在设备栏里出现两行。
+                    self.serialAlias[addr] = sn
+                    self.lastKnownIsTV[addr] = meta.isTV
+                    var st = self.presence[sn] ?? DevicePresence()
+                    st.hasWifi = true
+                    st.isOnline = true
+                    self.presence[sn] = st
+                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入；地址映射已补")
                     continue
                 }
                 counted += 1
                 snSeen.insert(sn)
+                verified.append(DiscoveredDevice(ip: ip, port: port, serial: sn,
+                                                 brand: meta.brand, model: meta.model,
+                                                 market: meta.market, android: meta.android,
+                                                 state: "device"))
                 // 固化「地址 → SN」映射（唯一合法的从地址得到 SN 的途径）。
                 // 少了这句，后续 deviceKey(ip:port) 查不到 SN，会退化成 ip:port 作 key，
                 // 导致同一台设备出现两行（在线 ip:port 行 + 离线 SN 行）。
@@ -2334,8 +2353,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             self.main { self.pendingUnreachable = unreachable }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
             //   ① 扫描进度条补满到 100%（2 秒打底，真实更久就按真实）
-            //   ② 尾声显示「正在结束扫描」
-            //   ③ 100% 停留 0.5 秒
+            //   ② 显示计数按半秒一拍追平真实值（追不平就顺延，绝不加速）
+            //   ③ 进度条停在 100% 满 1.25 秒（文案「正在结束扫描」）—— 与 ② **串行**
             //   ④ 「正在识别 N 台设备」按固定停留下限走一遍（假识别）
             //   ⑤ 设备栏 + 1号卡/2号卡 同一帧更新
             self.main {
@@ -2343,10 +2362,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.scanRunning = false
                 // 识别其实早在扫描阶段就完成了（N/型号/market 都已拿到），
                 // 这里只是把已备好的结果交给"假识别阶段"。
-                self.beginIdentifyPhase(liveHits, port: port)
+                self.beginIdentifyPhase(verified)
                 self.finishProgressSmoothly { [weak self] in
                     guard let self, self.scanEpoch == epoch else { return }
-                    self.runFakeIdentifyThenShow(epoch: epoch)
+                    self.waitShownCaughtUp(epoch: epoch) { [weak self] in
+                        guard let self, self.scanEpoch == epoch else { return }
+                        self.runSettleThenIdentify(epoch: epoch)
+                    }
                 }
             }
         }
@@ -2397,13 +2419,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let total = max(scanTotal, 1)
 
         if scanScanned >= total {
-            // 进度条已满：100% 停留 0.5 秒再收尾
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in
-                guard let self else { return }
-                self.showFinishingText = false
-                self.progressFilling = false
-                completion()
-            }
+            // 进度条已满。100% 的停留不在这里做 —— 它必须排在「数字追平」之后，
+            // 由调用方串行编排（runSettleThenIdentify），否则会出现进度条没了、数字还在跳的空窗。
+            completion()
             return
         }
 
@@ -2421,12 +2439,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             tick += 1
             if tick >= steps {
                 scanScanned = total
-                // 100% 停留 0.5 秒再收起
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) {
-                    self.progressFilling = false
-                    self.showFinishingText = false
-                    completion()
-                }
+                completion()          // 同上：补满即交棒，停留由调用方串行做
                 return
             }
             let f = Double(tick) / Double(steps)
@@ -2442,31 +2455,28 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         step()
     }
 
+    /// 串行第二步：进度条停在 100% 满 1.25 秒（文案「正在结束扫描」）。
+    /// 这一段里数字已经追平、不再变化，进度条也还在 —— 全程没有空窗。
+    private func runSettleThenIdentify(epoch: Int) {
+        showFinishingText = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in
+            guard let self, self.scanEpoch == epoch else { return }
+            self.progressFilling = false
+            self.showFinishingText = false
+            self.runFakeIdentifyThenShow(epoch: epoch)
+        }
+    }
 
 
-    /// 扫描进度补满之后的收尾（原扫描结束逻辑）
-    /// 识别与进度条并行：进度条照旧走固定节奏，识别在后台同时进行。
-    /// 每确认一台**新**设备就 N+1（与 USB 同 SN 的不算），保证 N 只增不减。
-    /// 扫描阶段已经把 N / 型号 / market 全部拿到，这里只是把结果登记好，
-    /// 真正的"显示"要等界面固定流程走完（runFakeIdentifyThenShow）。
-    private func beginIdentifyPhase(_ found: [String], port: Int) {
-        let capped = Array(found.prefix(5))
-        if found.isEmpty {
-            pendingIdentifyIPs = []
-            return
-        }
-        if found.count > capped.count {
-            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
-        } else {
-            append("发现 \(found.count) 个候选，开始识别机型…")
-        }
-        pendingIdentifyIPs = capped
-        pendingIdentifyPort = port
-        // 列表只展示要识别的那几台，避免异常情况刷出几百行
-        discovered = capped.map {
-            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
-                             android: "", state: "待验证")
-        }
+
+    /// 扫描收尾（进度条补满之后）。
+    /// 识别阶段的输入只有扫描期**已确认**的无线设备：连不上的地址不进探测行，
+    /// 识别阶段也不再对它们兜底重试（扫描期已经连过 3 次，够了）。
+    private func beginIdentifyPhase(_ verified: [DiscoveredDevice]) {
+        pendingVerified = verified
+        discovered = verified
+        if verified.isEmpty { return }
+        append("已确认 \(verified.count) 台无线设备，开始识别机型…")
     }
 
     /// 把已经识别好的设备立刻填进设备栏，并把 active 的选择也一并做掉。
@@ -2508,46 +2518,38 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 假识别阶段：信息其实已全部就绪，这里只用固定时长制造可感知的节奏，
     /// 然后一次性把设备栏和 1号卡/2号卡同步刷出来。
     private func runFakeIdentifyThenShow(epoch: Int) {
-        let ips = pendingIdentifyIPs
-        let port = pendingIdentifyPort
-        // 纯 USB（一个 WiFi 候选都没有）也要走固定流程：不能直接跳到收尾，
+        guard scanEpoch == epoch else { return }
+        // 纯 USB（一个确认的无线设备都没有）也要走固定流程：不能直接跳到收尾，
         // 否则就没有「正在识别」这一段，USB 会在没有预填充的情况下上屏。
-        if ips.isEmpty && pendingUSBDevices.isEmpty {
-            showFinishingText = false
+        if pendingVerified.isEmpty && pendingUSBDevices.isEmpty {
             finalizeScan(force: true)
             return
         }
-        // 显示计数若还没追上真实值，等它按半秒一拍追平、且最后一拍停满半秒，
-        // 再切到识别文案（绝不加速、绝不跳；没追平就顺延）
-        waitShownSettledThen(epoch: epoch) { [weak self] in
-            guard let self, self.scanEpoch == epoch else { return }
-            // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
-            self.identifying = true
-            self.showFinishingText = false
-            self.shownTextLocked = true
-            self.scanPhase = "正在识别 \(self.scanDeviceCount) 台设备"
-            self.fakeIdentifyBody(ips: ips, port: port)
-        }
+        // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
+        identifying = true
+        shownTextLocked = true
+        scanPhase = "正在识别 \(scanDeviceCount) 台设备"
+        fakeIdentifyBody()
     }
 
-    /// 假识别阶段的实际工作：补齐 discovered、预填充设备栏、按 ≥1.5 秒补足停留后收尾
-    private func fakeIdentifyBody(ips: [String], port: Int) {
+    /// 假识别阶段的实际工作：把扫描期已确认的设备登记好、预填充设备栏，
+    /// 按 ≥1.5 秒补足停留后收尾。**不再对扫描期判定连不上的地址做任何重试**。
+    private func fakeIdentifyBody() {
         let start = Date()
+        let devs = pendingVerified
         adbQueue.async { [weak self] in
             guard let self else { return }
-            // 用已缓存的信息补齐 discovered（不重复连设备，快）
-            for ip in ips {
-                let dev = self.identify(ip, port: port)
+            for dev in devs {
                 self.main {
                     self.upsert(dev)
                     // 【预填充】假识别阶段就把设备栏填好，停留结束那一帧直接是最终状态，
                     // 不再出现"识别完先闪一下无设备"。
                     self.prefillDeviceBar()
                 }
-                if dev.verified { self.detectTVIfNeeded(serial: "\(ip):\(port)") }
+                self.detectTVIfNeeded(serial: dev.addr)
             }
             // 纯 USB 时循环一次都不进，这里补一次预填充，保证上屏那一帧就是最终状态
-            if ips.isEmpty { self.main { self.prefillDeviceBar() } }
+            if devs.isEmpty { self.main { self.prefillDeviceBar() } }
             let elapsed = Date().timeIntervalSince(start)
             // 兜底：识别代码（含电视判定）全部串行跑完之后才会走到这里，
             // 再按 ≥1.5 秒补足停留，然后才进 UI。
@@ -2652,89 +2654,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         debugLog("[电视判定] \(serial) 判定为电视（features）")
     }
 
-    private func identify(_ ip: String, port: Int) -> DiscoveredDevice {
-        var d = DiscoveredDevice(ip: ip, port: port, serial: "", brand: "", model: "",
-                                 android: "", state: "连不上")
-        let addr = "\(ip):\(port)"
-        // 扫描阶段已经识别过的设备：直接用缓存。但**必须确保 adb 连接还在** ——
-        // 重新探测会先 disconnect 所有无线连接，此时只读缓存会出现
-        // "识别成功但 adb 里没有 → 设备栏空"的问题。
-        if let st = presence[deviceKey(Device(serial: addr, state: "device", model: "", isUSB: !addr.contains(":")))],
-           !st.serial.isEmpty {
-            if !Self.adbDevices(adbBin).contains(where: { $0.serial == addr }) {
-                debugLog("[identify] \(addr) 缓存命中但 adb 无连接，重新 connect")
-                _ = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-            }
-            d.state = "device"
-            d.serial = st.serial
-            d.brand = st.brand
-            d.model = st.model
-            d.market = st.market
-            d.android = st.android
-            return d
-        }
-        guard LocalNetwork.portOpen(ip, port) else { d.state = "端口未开"; return d }
-        debugLog("[identify] \(addr) TCP通，开始 connect")
-        var cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-        debugLog("[identify] \(addr) connect 返回：\(cr.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-        var list = Self.adbDevices(adbBin)
-        // 连不上就如实放弃，不再"遇错就重启 server"（启动/退出都已 kill-server 双保险；
-        // 这里 kill 反而会踢掉别的连接）。真遇到怪问题，重开 App 即可。
-        _ = cr
-        debugLog("[identify] \(addr) connect 后 adb devices=\(list.map { "\($0.serial):\($0.state)" }.joined(separator: ","))")
-        guard let dev = list.first(where: { $0.serial == addr }) else {
-            debugLog("[identify] \(addr) 在 adb 里找不到，放弃")
-            return d
-        }
-        switch dev.state {
-        case "device":
-            var meta = fetchMeta(serial: addr)
-            // SN 必然存在。读不到说明这一轮 adb 还没完全就绪，重连再读一次，
-            // 不要带着空 SN 继续（否则后面 key 对不上会被误判掉线）。
-            if meta.sn.isEmpty {
-                // 实测：第一次 connect 常失败，第二次就 already connected。
-                // 先连到通为止（最多 4 次），再读；读不到就断开再来一轮。
-                for attempt in 1...4 {
-                    let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-                    let ok = cr.output.lowercased().contains("connected to")
-                    debugLog("[identify] \(addr) 第 \(attempt) 次 connect=\(ok)")
-                    if ok {
-                        Thread.sleep(forTimeInterval: 0.4)
-                        meta = fetchMeta(serial: addr)
-                        debugLog("[identify] \(addr) 第 \(attempt) 次读到 sn=\(meta.sn) model=\(meta.model)")
-                        if !meta.sn.isEmpty { break }
-                        _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
-                        Thread.sleep(forTimeInterval: 0.3)
-                    } else {
-                        Thread.sleep(forTimeInterval: 0.3)
-                    }
-                }
-                if meta.sn.isEmpty {
-                    debugLog("[identify] \(addr) 多轮重试后仍无 SN，跳过（下次再识别）")
-                    d.state = "identify_failed"
-                    return d
-                }
-            }
-            debugLog("[identify] \(addr) fetchMeta 后 adb devices=\(Self.adbDevices(adbBin).map { $0.serial }.joined(separator: ","))")
-            d.state = "device"
-            d.serial = meta.sn
-            d.brand = meta.brand
-            d.model = meta.model
-            d.market = meta.market
-            d.android = meta.android
-            lastKnownIsTV[addr] = meta.isTV
-            // 传原始地址 addr（ip:port），不是 SN —— 这样 rememberMeta 才能建
-            // 「地址 → SN」的映射，之后 deviceKey(ip:port) 才能归到 SN。
-            main { self.rememberMeta(meta, serial: addr, ip: ip) }
-        case "unauthorized":
-            d.state = "unauthorized"
-            append("\(displayAddr(addr)) 未授权：需要在手机上点「允许 USB 调试」")
-        default:
-            d.state = dev.state
-        }
-        return d
-    }
-
     private func upsert(_ dev: DiscoveredDevice) {
         if let i = discovered.firstIndex(where: { $0.id == dev.id }) {
             discovered[i] = dev
@@ -2819,7 +2738,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 只有两者都空才是"一台都没有"，不能只看 WiFi（否则纯 USB 设备会被判成没发现）。
         let all = scanResultDevices()
         if all.isEmpty {
-            if discovered.isEmpty {
+            if pendingUnreachable.isEmpty {
                 // 真的一台都没有：也必须走收尾，否则 redetecting/identifying/busy
                 // 永远是 true，界面卡在"探测中"再也不动。
                 pendingHint = "未检测到设备，插线或点「重新探测」"
@@ -2827,8 +2746,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 applyAndFinish()
                 return
             }
+            // 扫到了端口、但一台都连不上：不算"没发现设备"，给一句按类型说的提示
             wakeHint = true
-            let t = unreachableTexts(for: pendingUnreachable.isEmpty ? discovered.map(\.addr) : pendingUnreachable)
+            let t = unreachableTexts(for: pendingUnreachable)
             wakeHintText = t.hint
             pendingHint = t.hint
             scanPhase = t.phase
@@ -2836,9 +2756,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             applyAndFinish()
             return
         }
-        // 有 USB 兜底、但 WiFi 候选一个都连不上：照样给提示，只是不再判成"没发现设备"
-        if ready.isEmpty, !discovered.isEmpty {
-            let t = unreachableTexts(for: pendingUnreachable.isEmpty ? discovered.map(\.addr) : pendingUnreachable)
+        // 有 USB 兜底、但无线候选一个都连不上：照样给提示，只是不再判成"没发现设备"
+        if ready.isEmpty, !pendingUnreachable.isEmpty {
+            let t = unreachableTexts(for: pendingUnreachable)
             wakeHint = true
             wakeHintText = t.hint
             append(t.tip)
