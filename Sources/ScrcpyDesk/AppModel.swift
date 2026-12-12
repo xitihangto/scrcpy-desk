@@ -274,12 +274,15 @@ final class AppModel: ObservableObject {
     /// 真实计数照旧只增不减；显示计数只是把「已经确认了几台」这件事按看得见的节奏放出来。
     private var scanShownCount = 0
     private var shownTickerOn = false
-    private var shownInterval: TimeInterval = 0.5
+    /// 数字在屏幕上**至少**要停留这么久才能再变、也才能被「正在识别」顶掉。
+    /// 这是铁律，不允许任何"加速追平"的例外 —— 加速等于闪现，用户看不见。
+    private let minShownHold: TimeInterval = 0.5
+    /// 上一次数字变化的时刻（开场那个数也算一次变化）。用来保证相邻两拍 ≥ minShownHold。
+    private var shownLastChangeAt: Date?
     /// 切到「正在识别 N 台」之后，显示计数不再改文案（那一段文案已经换成识别了）
     private var shownTextLocked = false
-    /// 本轮扫描里：第一次显示「发现 0 台」和「发现 1 台」的时刻（用于统计首个设备耗时）
-    private var firstZeroAt: Date?
-    private var firstOneLogged = false
+    /// 本轮扫描的轮次号。扫描被新一轮顶掉时，靠它让上一轮残留的定时器全部作废。
+    private var scanEpoch = 0
     /// 已经探测过 Wi-Fi 的 USB 设备（本轮掉线周期内只探测一次）
     /// 设备栏的"总状态"——一切判断以它为准（有无 USB、有无 WiFi 绿字、是否已探测过）
     /// 设备栏的总参数。**这台设备的一切已知信息都在这里**，
@@ -974,25 +977,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    private func performRefresh(autoScanIfMissing: Bool = false) {
-        if !running && autoScanIfMissing {   // 只有初始化才显示"正在启动服务"阶段
-            let serviceStart = Date()
-            // 界面上先明确进入「正在启动服务」阶段：固定停留 0.75 秒，
-            // 真启动更久就等它久，两者取大，避免一闪而过（用户看不到）
-            main {
-                self.scanPhase = "正在启动服务"
-                self.redetecting = true
-                self.devices = []
-                self.discovered = []
-                self.presence.removeAll()      // 总状态同步清空
-            }
-            _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
-            let elapsed = Date().timeIntervalSince(serviceStart)
-            if elapsed < 0.75 {
-                Thread.sleep(forTimeInterval: 0.75 - elapsed)
-            }
-            debugLog(String(format: "[耗时] 启动服务用时 %.3fs（显示 %.2fs）", elapsed, max(elapsed, 0.75)))
-        } else if !running {
+    private func performRefresh() {
+        if !running {
             // 重新探测：server 已在跑，直接起一下就行，不占用界面阶段
             _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
         }
@@ -1023,12 +1009,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if !onlineWireless.isEmpty { self.wakeHint = false }
             self.updateHint()
         }
-        if autoScanIfMissing {
-            // 启动初始化一律走一遍探测（忽略缓存里的设备），复用同一套进度条逻辑
-            main { self.startScan(reason: "启动初始化：探测局域网…") }
-        } else {
-            main { self.booted = true; self.updateHint() }
-        }
+        main { self.booted = true; self.updateHint() }
     }
 
     private static func adbDevices(_ adb: String) -> [Device] {
@@ -2091,42 +2072,63 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 显示计数（把真实台数按看得见的节奏放出来）
 
     /// 显示计数开始追真实计数（已经在追就不重复启动）。必须在主线程调用。
-    private func kickShownTicker() {
+    private func kickShownTicker(epoch: Int) {
         guard !shownTickerOn, scanShownCount < scanDeviceCount else { return }
         shownTickerOn = true
-        scheduleShownStep()
+        scheduleShownStep(epoch: epoch)
     }
 
-    /// 先等一个间隔再加 —— 开场那个 1 必须真的停在屏幕上，不能一帧就跳走
-    private func scheduleShownStep() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + shownInterval) { [weak self] in
-            guard let self, self.shownTickerOn else { return }
-            self.stepShown()
+    /// 等到「距上一次数字变化 ≥ minShownHold」再加 —— 数字必须真的停在屏幕上，不能一帧就跳走。
+    /// 约束是**相邻两拍之间**不短于半秒，而不是每拍都必须先等半秒：
+    /// 开场是 0 且已经停了够久时，第一台设备确认后可以立刻显示 1。
+    private func scheduleShownStep(epoch: Int) {
+        let since = shownLastChangeAt.map { Date().timeIntervalSince($0) } ?? minShownHold
+        let delay = max(0, minShownHold - since)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            // 被新一轮扫描顶掉：本轮残留的定时器直接作废，**不能**动新一轮的开关
+            guard self.scanEpoch == epoch else { return }
+            // 投屏中：界面节奏整体让位，停掉这一拍
+            guard !self.running else { self.shownTickerOn = false; return }
+            guard self.shownTickerOn else { return }
+            self.stepShown(epoch: epoch)
         }
     }
 
-    private func stepShown() {
+    private func stepShown(epoch: Int) {
         guard scanShownCount < scanDeviceCount else { shownTickerOn = false; return }
         scanShownCount += 1
+        shownLastChangeAt = Date()
         if !shownTextLocked { scanPhase = "正在扫描，发现 \(scanShownCount) 台设备" }
-        debugLog("[N] 显示计数 → \(scanShownCount)（真实 \(scanDeviceCount)，间隔 \(shownInterval)s）")
-        if scanShownCount < scanDeviceCount { scheduleShownStep() } else { shownTickerOn = false }
+        debugLog("[N] 显示计数 → \(scanShownCount)（真实 \(scanDeviceCount)）")
+        if scanShownCount < scanDeviceCount { scheduleShownStep(epoch: epoch) } else { shownTickerOn = false }
     }
 
-    /// 进入识别文案前把显示计数追平：改成 0.1 秒一拍加速追，**绝不直接跳**。
-    /// 追平后才回调，调用方再把文案切成「正在识别 N 台设备」。
-    private func catchUpShownThen(_ then: @escaping () -> Void) {
-        guard scanShownCount < scanDeviceCount else { then(); return }
-        shownInterval = 0.1
-        kickShownTicker()
-        func wait() {
-            if scanShownCount >= scanDeviceCount {
+    /// 进入识别文案前：等显示计数追平真实值，**并且**最后一拍已经在屏幕上停满 minShownHold。
+    /// 绝不加速、绝不跳 —— 没追平就顺延，调用方再切「正在识别 N 台设备」。
+    /// 与「进度条 100% 停留」并行：两边都满足才进识别，停留那 1.25 秒通常已覆盖最后一拍的半秒。
+    private func waitShownSettledThen(epoch: Int, _ then: @escaping () -> Void) {
+        let began = Date()
+        var logged = false
+        func check() {
+            guard scanEpoch == epoch else { return }      // 被新一轮扫描顶掉，本轮作废
+            let caughtUp = scanShownCount >= scanDeviceCount
+            let held = shownLastChangeAt.map { Date().timeIntervalSince($0) >= minShownHold } ?? true
+            if caughtUp && held {
+                debugLog(String(format: "[N] 数字已追平并停满 %.1fs（本段等待 %.2fs）",
+                                minShownHold, Date().timeIntervalSince(began)))
                 then()
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { wait() }
+                return
             }
+            if !caughtUp, !shownTickerOn { kickShownTicker(epoch: epoch) }
+            if !logged, Date().timeIntervalSince(began) >= minShownHold {
+                logged = true
+                let why = caughtUp ? "最后一个数字还没停满" : "数字还没追平"
+                debugLog("[N] \(why)，固有流程顺延（显示 \(scanShownCount) / 真实 \(scanDeviceCount)）")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check() }
         }
-        wait()
+        check()
     }
 
     func startScan(reason: String? = nil, prefilledHits: [String]? = nil) {
@@ -2142,6 +2144,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         autoPaused = false                                     // 用户手动扫描 → 恢复自动探测
         guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
+        scanEpoch += 1                                        // 新一轮扫描：上一轮残留的定时器全部作废
+        let epoch = scanEpoch
         let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
         guard !prefixes.isEmpty else {
             hint = "只找到虚拟网卡，请连上 Wi-Fi"
@@ -2179,15 +2183,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 显示计数：开场只显示 1（真实值 ≥1 时），之后每 0.5 秒 +1 追上真实值。
         // 这样「开场就是 2 台 USB」时肉眼看到的是 1 → 2，而不是一上来就 2。
         scanShownCount = scanDeviceCount >= 1 ? 1 : 0
-        shownInterval = 0.5
+        shownLastChangeAt = Date()      // 开场这个数也算一次变化，第一拍要等满半秒
         shownTextLocked = false
         shownTickerOn = false
-        firstZeroAt = Date()
-        firstOneLogged = false
         // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是显示计数，
         // 从 1 起步一拍一拍追上真实计数，不做任何文字上的分段。
         scanPhase = "正在扫描，发现 \(scanShownCount) 台设备"
-        kickShownTicker()
+        kickShownTicker(epoch: epoch)
         busy = true
         append(reason ?? "开始探测局域网 \(port) 端口")
         append("🌐 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
@@ -2303,7 +2305,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.main {
                         self.scanDeviceCount = n
                         // 只更新真实计数；显示计数由它自己一拍一拍追，文案不直接跳
-                        self.kickShownTicker()
+                        self.kickShownTicker(epoch: epoch)
                     }
                 }
             }
@@ -2314,13 +2316,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //   ④ 「正在识别 N 台设备」按固定停留下限走一遍（假识别）
             //   ⑤ 设备栏 + 1号卡/2号卡 同一帧更新
             self.main {
+                guard self.scanEpoch == epoch else { return }   // 被新一轮顶掉，本轮收尾作废
                 self.scanRunning = false
                 // 识别其实早在扫描阶段就完成了（N/型号/market 都已拿到），
                 // 这里只是把已备好的结果交给"假识别阶段"。
                 self.beginIdentifyPhase(liveHits, port: port)
                 self.finishProgressSmoothly { [weak self] in
-                    guard let self else { return }
-                    self.runFakeIdentifyThenShow()
+                    guard let self, self.scanEpoch == epoch else { return }
+                    self.runFakeIdentifyThenShow(epoch: epoch)
                 }
             }
         }
@@ -2481,7 +2484,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 假识别阶段：信息其实已全部就绪，这里只用固定时长制造可感知的节奏，
     /// 然后一次性把设备栏和 1号卡/2号卡同步刷出来。
-    private func runFakeIdentifyThenShow() {
+    private func runFakeIdentifyThenShow(epoch: Int) {
         let ips = pendingIdentifyIPs
         let port = pendingIdentifyPort
         // 纯 USB（一个 WiFi 候选都没有）也要走固定流程：不能直接跳到收尾，
@@ -2491,9 +2494,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             finalizeScan(force: true)
             return
         }
-        // 显示计数若还没追上真实值，先加速追平（绝不跳），再切到识别文案
-        catchUpShownThen { [weak self] in
-            guard let self else { return }
+        // 显示计数若还没追上真实值，等它按半秒一拍追平、且最后一拍停满半秒，
+        // 再切到识别文案（绝不加速、绝不跳；没追平就顺延）
+        waitShownSettledThen(epoch: epoch) { [weak self] in
+            guard let self, self.scanEpoch == epoch else { return }
             // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
             self.identifying = true
             self.showFinishingText = false
@@ -2532,64 +2536,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 }
             }
         }
-    }
-
-    private func startIdentifyInParallel(_ found: [String], port: Int) {
-        guard !found.isEmpty else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                self?.afterScanFinish([], port: port)
-            }
-            return
-        }
-        let capped = Array(found.prefix(5))
-        if found.count > capped.count {
-            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
-        } else {
-            append("发现 \(found.count) 个候选，开始识别机型…")
-        }
-        identifying = true
-        showFinishingText = false
-        // N 已在扫描阶段定死，识别阶段一律沿用，绝不重算/增长
-        discovered = capped.map {
-            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
-                             android: "", state: "待验证")
-        }
-        // 识别在后台跑，与进度条并行
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            self.identifyAll(capped, port: port, parallel: true)
-        }
-    }
-
-    private func afterScanFinish(_ found: [String], port: Int) {
-        if found.isEmpty {
-            busy = false
-            scanPhase = "没发现设备"
-            hint = "未检测到设备，插线或点「重新探测」"
-            append("探测结束：0 台")
-            // 关键：空结果也要解除探测态，否则页面一直显示「正在结束扫描…」
-            redetecting = false
-            progressFilling = false
-            refresh()
-            return
-        }
-        let capped = Array(found.prefix(5))
-        if found.count > capped.count {
-            append("发现 \(found.count) 个候选，只识别前 \(capped.count) 台（多了大概率是网络异常）")
-        } else {
-            append("发现 \(found.count) 个候选，开始识别机型…")
-        }
-        // 台数以本次真正要识别的候选数为准（已经过僵尸过滤），并与最终结果同源
-        // 直接沿用扫描阶段定死的 N，绝不重算 —— 这样「发现 N 台」和「正在识别 N 台」永远一致
-        scanPhase = "正在识别 \(scanDeviceCount) 台设备"
-        identifying = true
-        showFinishingText = false        // 立刻切到「识别 N 台设备」，别继续显示「正在结束扫描」
-        // 列表只展示要识别的那几台，避免异常情况下界面上刷出几百行
-        discovered = capped.map {
-            DiscoveredDevice(ip: $0, port: port, serial: "", brand: "", model: "",
-                             android: "", state: "待验证")
-        }
-        identifyAll(capped, port: port)
     }
 
     /// 并发探测一整段地址，返回 5555 有响应的 IP（阻塞调用，需在后台队列使用）
@@ -2680,41 +2626,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             presence[serial] = st
         }
         debugLog("[电视判定] \(serial) 判定为电视（features）")
-    }
-
-    private func identifyAll(_ ips: [String], port: Int, parallel: Bool = false) {
-        let identifyStart = Date()
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            for ip in ips {
-                let vt0 = Date()
-                self.append("识别 \(ip) …")
-                let dev = self.identify(ip, port: port)
-                self.debugLog(String(format: "[验证] %@ 耗时%.2fs 结果=%@", ip,
-                                     Date().timeIntervalSince(vt0),
-                                     dev.verified ? "真设备(\(dev.title))" : "伪命中(\(dev.state))"))
-                self.append("  → \(dev.verified ? "\(dev.title)（\(dev.state)）" : dev.state)")
-                self.main { self.upsert(dev) }
-                // 快判据没认出电视时，趁"正在识别"这段补查一次 features
-                if dev.verified {
-                    self.detectTVIfNeeded(serial: "\(ip):\(port)")
-                }
-            }
-            // 并行模式下不在这里 finalize —— 由 finishProgressSmoothly 完成后统一收尾，
-            // 保证"进度条 100% → 设备出现"的顺序。
-            if !parallel {
-                let elapsed = Date().timeIntervalSince(identifyStart)
-                let minShow: TimeInterval = max(1.0, elapsed)
-                let wait = max(0, minShow - elapsed)
-                self.main {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                        self.finalizeScan(force: true)
-                    }
-                }
-            } else {
-                self.debugLog(String(format: "[耗时] 识别完成 %.2fs（等待进度条收尾）", Date().timeIntervalSince(identifyStart)))
-            }
-        }
     }
 
     private func identify(_ ip: String, port: Int) -> DiscoveredDevice {
