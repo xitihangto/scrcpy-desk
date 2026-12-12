@@ -5,15 +5,27 @@
 #   scripts/build.sh                    # 默认 arm64
 #   scripts/build.sh --arch x86_64      # Intel（在 Apple Silicon 上可交叉编译，产物靠 Rosetta 能跑）
 #   scripts/build.sh --arch arm64
+#   scripts/build.sh --no-plugin-sandbox  # 受限环境专用，见下方说明；正式发版不要用
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="arm64"
 
+# 受限环境开关（默认关闭）。
+# swiftc 会用 sandbox-exec 拉起 SwiftUI 宏插件，而 macOS 不允许沙箱内嵌套沙箱 ——
+# 在已被沙箱化的环境里（受限终端、CI agent）编译会报：
+#   sandbox-exec: sandbox_apply: Operation not permitted
+#   external macro implementation type 'SwiftUIMacros.StateMacro' could not be found
+# 此时加 --no-plugin-sandbox（或环境变量 SCRCPYDESK_NO_PLUGIN_SANDBOX=1），
+# 让 swiftc 不沙箱化子进程即可正常编译。
+# ⛔ 正式发版构建不得携带：不传参数时行为与改动前完全一致。
+NO_PLUGIN_SANDBOX="${SCRCPYDESK_NO_PLUGIN_SANDBOX:-0}"
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) shift; ARCH="${1:-}" ;;
     --arch=*) ARCH="${1#--arch=}" ;;
+    --no-plugin-sandbox) NO_PLUGIN_SANDBOX=1 ;;
     *) echo "未知参数: $1"; usage; exit 1 ;;
   esac
   shift
@@ -47,8 +59,15 @@ rm -rf "$APP"
 mkdir -p "$BIN" "$RES/bin"
 
 echo "== 编译 Swift（${ARCH}）"
+SANDBOX_ARG=""
+if [ "$NO_PLUGIN_SANDBOX" = "1" ]; then
+  SANDBOX_ARG="-disable-sandbox"
+  echo "   ⚠️ 已关闭 swiftc 子进程沙箱（--no-plugin-sandbox，仅用于受限环境验证）"
+fi
+# $SANDBOX_ARG 有意不加引号：为空串时不应产生任何参数
 swiftc \
   -O -g \
+  $SANDBOX_ARG \
   -swift-version 5 \
   -parse-as-library \
   -target "$ARCH-apple-macos15.0" \
