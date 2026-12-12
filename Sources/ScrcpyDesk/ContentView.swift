@@ -687,7 +687,7 @@ struct ContentView: View {
                     HStack(spacing: 6) {
                         Image(systemName: d.isUSB ? "cable.connector" : "wifi")
                             .font(.system(size: 10, weight: .semibold))
-                        Text(verbatim: d.isUSB ? "USB 有线 · \(d.serial)" : d.serial)
+                        Text(verbatim: d.isUSB ? "USB 有线 · \(d.serial)" : displayAddr(d.serial))
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .lineLimit(1)
                                                 }
@@ -1150,7 +1150,7 @@ struct ContentView: View {
             }
             Spacer(minLength: 6)
             if let w = m.wireless {
-                Text(verbatim: Self.safeSerial(w.serial))
+                Text(verbatim: displayAddr(Self.safeSerial(w.serial)))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

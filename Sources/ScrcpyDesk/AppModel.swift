@@ -26,6 +26,20 @@ func composeDisplayName(brand: String, model: String, market: String, fallback: 
     return parts.isEmpty ? fallback : parts.joined(separator: " ")
 }
 
+/// 界面展示用的地址：只留 IP，去掉冒号和端口。
+/// 2026-12-12 用户要求：本 App 给普通人用，端口号看不懂，而且 IP 末位和 5555 连在一起容易看错。
+/// 只用于「给人看的字」，内部逻辑（adb connect / 字典 key）一律继续用完整 ip:port。
+func displayAddr(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespaces)
+    let parts = s.split(separator: ":")
+    if parts.count == 2,
+       parts[0].split(separator: ".").count == 4,
+       Int(parts[1]) != nil {
+        return String(parts[0])
+    }
+    return s
+}
+
 struct Device: Identifiable, Hashable {
     let serial: String
     let state: String
@@ -592,7 +606,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             : ""
             let meta = fetchMeta(serial: dev.serial)
             guard !meta.brand.isEmpty || !meta.model.isEmpty || !meta.sn.isEmpty else {
-                append("型号读取失败：\(dev.serial)")
+                append("型号读取失败：\(displayAddr(dev.serial))")
                 continue
             }
             let sn = meta.sn.isEmpty ? dev.serial : meta.sn
@@ -634,7 +648,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         // 聚合成一条，别一个 IP 一条刷屏（僵尸网段可能残留几十上百条）
         if stale.count == 1 {
-            append("🧹 已断开失效的 adb 连接：\(stale[0].serial)")
+            append("🧹 已断开失效的 adb 连接：\(displayAddr(stale[0].serial))")
         } else {
             append("🧹 已断开 \(stale.count) 条失效的 adb 连接")
         }
@@ -656,7 +670,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 fixed.android = st.android
             }
             discovered[idx] = fixed
-            append("🧩 探测行已同步：\(row.addr) → 已识别")
+            append("🧩 探测行已同步：\(displayAddr(row.addr)) → 已识别")
         }
 
         // 已经有设备在线时，把那些「连不上 / 端口未开 / 待验证」的死行清掉，
@@ -1349,7 +1363,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if !scanRunning {
             // 探测区文案跟随「当前选定」的设备（activeSerial），与设备分组一致
             if let cur = activeSerial {
-                scanPhase = "已连上 \(cur)"
+                scanPhase = "已连上 \(displayAddr(cur))"
             } else if scanPhase.hasPrefix("已连上") {
                 scanPhase = "暂无设备"
             }
@@ -1741,7 +1755,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
         let ok = tryAdbConnect("\(ip):5555")
-        if !ok { fallbackToUSB(reason: "无线连接 \(ip):5555 失败") }
+        if !ok { fallbackToUSB(reason: "无线连接 \(ip) 失败") }
         main {
             if ok {
                 self.wiredFallback = false
@@ -1781,12 +1795,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard let self else { return }
             let addr = "\(ip):\(port)"
             guard LocalNetwork.isLanAddress(ip) else {
-                self.append("\(addr) 不是局域网地址，跳过（虚拟网络不参与投屏）")
+                self.append("\(displayAddr(addr)) 不是局域网地址，跳过（虚拟网络不参与投屏）")
                 self.main { completion(false, "") }
                 return
             }
             guard LocalNetwork.portOpen(ip, port) else {
-                self.append("\(addr) 端口不通，跳过")
+                self.append("\(displayAddr(addr)) 端口不通，跳过")
                 self.main { completion(false, "") }
                 return
             }
@@ -1813,12 +1827,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             return
         }
         busy = true
-        append("尝试连接 \(rec.ip):\(rec.port) …")
+        append("尝试连接 \(rec.ip) …")
         connectCandidate(rec.ip, port: rec.port) { [weak self] ok, _ in
             guard let self else { return }
             self.busy = false
             if ok {
-                self.hint = "已连接 \(rec.ip):\(rec.port)"
+                self.hint = "已连接 \(rec.ip)"
             } else {
                 self.append("记录里的 IP 连不上，开始探测局域网…")
                 self.startScan(reason: "旧 IP 连不上，扫描局域网找新地址…")
@@ -1829,7 +1843,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 选中某台探测到的设备作为当前设备
     func select(_ d: DiscoveredDevice) {
         guard d.verified else {
-            append("\(d.addr) 当前不可用（\(d.state)）")
+            append("\(displayAddr(d.addr)) 当前不可用（\(d.state)）")
             return
         }
         let rec = DeviceRecord(ip: d.ip, port: d.port, model: d.model)
@@ -1837,10 +1851,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         saveRecord(rec)
         targetSerial = d.addr
         userSelectedSerial = d.addr
-        hint = "已选定 \(d.title)（\(d.addr)）"
-        append("✅ 已选定 \(d.title) · \(d.addr)")
+        hint = "已选定 \(d.title)（\(displayAddr(d.addr))）"
+        append("✅ 已选定 \(d.title) · \(displayAddr(d.addr))")
         if demo {
-            scanPhase = "已选定 \(d.addr)"
+            scanPhase = "已选定 \(displayAddr(d.addr))"
             return
         }
         refresh()
@@ -1850,7 +1864,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     func retryIdentify(_ d: DiscoveredDevice) {
         if demo { append("🧪 DEMO：重试不执行（模拟设备）"); return }
         busy = true
-        append("重新识别 \(d.addr) …")
+        append("重新识别 \(displayAddr(d.addr)) …")
         adbQueue.async { [weak self] in
             guard let self else { return }
             let nd = self.identify(d.ip, port: d.port)
@@ -1872,7 +1886,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         adbQueue.async { [weak self] in
             guard let self else { return }
             _ = Shell.run(self.adbBin, ["disconnect", "\(ip):\(port)"], timeout: Timeout.adbShort)
-            self.append("已断开 \(ip):\(port)")
+            self.append("已断开 \(ip)")
             self.main { self.refresh() }
         }
     }
@@ -1966,7 +1980,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         wakeHint = false
         userDisconnected = false
         log.removeAll()
-        for serial in toDisconnect { append("已断开 \(serial)") }
+        for serial in toDisconnect { append("已断开 \(displayAddr(serial))") }
 
         // ③ 停止一切自动行为，直到用户手动恢复
         autoPaused = true
@@ -2582,7 +2596,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard let self else { return }
             for ip in ips {
                 let vt0 = Date()
-                self.append("识别 \(ip):\(port) …")
+                self.append("识别 \(ip) …")
                 let dev = self.identify(ip, port: port)
                 self.debugLog(String(format: "[验证] %@ 耗时%.2fs 结果=%@", ip,
                                      Date().timeIntervalSince(vt0),
@@ -2686,7 +2700,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             main { self.rememberMeta(meta, serial: addr, ip: ip) }
         case "unauthorized":
             d.state = "unauthorized"
-            append("\(addr) 未授权：需要在手机上点「允许 USB 调试」")
+            append("\(displayAddr(addr)) 未授权：需要在手机上点「允许 USB 调试」")
         default:
             d.state = dev.state
         }
@@ -2771,7 +2785,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         if ready.count == 1 && !force {
             select(ready[0])
-            scanPhase = "已连上 \(ready[0].addr)"
+            scanPhase = "已连上 \(displayAddr(ready[0].addr))"
             applyAndFinish()
             return
         }
@@ -2947,7 +2961,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if prefs.turnScreenOff { paramParts.append("🌙 启动即熄屏") }
         let via = mirroringOverUSB ? "USB" : "无线"
         debugLog("[操作] 点「启动投屏」")
-        append("🚀 开始投屏（\(via) \(targetDevice?.serial ?? "")）")
+        append("🚀 开始投屏（\(via) \(displayAddr(targetDevice?.serial ?? ""))）")
         append("   " + paramParts.joined(separator: " · "))
         let proc = StreamingProcess()
         proc.onLine = { [weak self] line in
