@@ -81,5 +81,17 @@ for a in arm64 x86_64; do
 done
 
 say
+say "== 界面文案与实现是否对得上（需要人眼确认，不算失败）"
+# 2026-12-12 起界面只显示 IP、不再显示端口；文档里若还写「xxx:5555」当界面文案就是过时的。
+# 只查「给人看的界面描述」，`adb tcpip 5555` 这类原理说明不算。
+UI_HITS=$(grep -rnE "已连接 [0-9.]+\.[0-9.x]+:5555|已连上 [0-9.]+\.[0-9.x]+:5555" "$README" "$ROOT/docs" 2>/dev/null | head -10)
+if [ -n "$UI_HITS" ]; then
+  while IFS= read -r line; do warn "$line"; done <<< "$UI_HITS"
+  say "   ↑ 界面已不显示端口，这些描述要跟着改"
+else
+  say "   没发现过时的界面地址描述 ✓"
+fi
+
+say
 if [ "$FAIL" -eq 0 ]; then say "✅ 检查通过"; else say "❌ 存在问题，修完再推"; fi
 exit "$FAIL"
