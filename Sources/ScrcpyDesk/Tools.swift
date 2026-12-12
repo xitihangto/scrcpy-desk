@@ -69,6 +69,8 @@ enum Paths {
 
     static var deviceFile: URL { support.appendingPathComponent("device.json") }
     static var settingsFile: URL { support.appendingPathComponent("settings.json") }
+    /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。唯一落盘的"环境特征"，重置 App 时随目录删除。
+    static var zombieFile: URL { support.appendingPathComponent("zombie_prefixes.json") }
 
     /// 连目录一起删掉，模拟"从没安装过"
     static func nukeSupportDir() {

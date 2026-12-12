@@ -88,7 +88,7 @@ enum LocalNetwork {
             // ⚠️ 实验模式（bypassVirtualFilter=true）下，除 loopback 外全部放行：
             // 含 POINTOPOINT（VPN/Tailscale 隧道）、未启用的网卡也一并放行。
             if flags & IFF_LOOPBACK != 0 { continue }
-            if !bypassVirtualFilter {
+            if !bypassVirtualFilter && !allowVirtualNIC {
                 if flags & IFF_POINTOPOINT != 0 { continue }      // VPN / Tailscale / ppp
                 if flags & IFF_UP == 0 { continue }
             }
@@ -101,9 +101,12 @@ enum LocalNetwork {
             let ifName = String(cString: ifa.ifa_name)
             guard isScannableInterface(ifName) else { continue }        // 只认硬件网口
 
-            // 只接受 /24 —— 大网段（/16、/8）既扫不动也几乎不会是家用/小办公网络。
+            // 只接受 /24 及更小的网段（/24 ~ /30）。
+            // 大网段（/23 及更宽，如 /16、/8）既扫不动、也几乎不是家用/小办公网络，一律屏蔽。
+            // 注意：/30 这类小网段（如 VPN 的 utun）实际会按 IP 前三段扫整个 /24，
+            // 这样才不会漏掉"地址是 /30、实际劫持整个 /24"的僵尸网段。
             let plen = prefixLength(ifa.ifa_netmask)
-            guard plen == 24 else { continue }
+            guard plen >= 24 else { continue }
 
             out.append(LanIface(name: String(cString: ifa.ifa_name),
                                 ip: ip,

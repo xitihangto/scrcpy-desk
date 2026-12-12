@@ -1013,28 +1013,25 @@ struct ContentView: View {
         SettingGroup(title: "设备", crisp: true) {
             if model.mergedDevices.isEmpty {
                 if model.scanRunning || model.redetecting || model.progressFilling || !model.booted {
-                    // 扫描中显示实时阶段（"发现 N 个 adb 端口…"）；补间/识别阶段统一"正在探测…"
-                    // 「正在结束扫描」接在前面文案后面，不覆盖它（N 要一直看得见）。
-                    // mac 的 DetectingRow 会自动追加动态点，所以这里不带省略号。
                     DetectingRow(text: model.showFinishingText && !model.scanPhase.isEmpty
                                        ? "\(model.scanPhase)，正在结束扫描"
                                        : model.scanPhase,
                                  progress: (model.scanRunning || model.progressFilling)
                                      ? Double(model.scanScanned) / Double(max(model.scanTotal, 1)) : nil,
-                                 indeterminate: model.identifying)
+                                 indeterminate: model.identifying,
+                                 warmup: model.warmingUp)
                 } else {
                     emptyDeviceRow
                 }
             } else {
                 // 已有设备时，扫描中也在列表顶部显示进度行（真实「重新探测」能看到过程）
                 if model.scanRunning || model.progressFilling {
-                    // 「正在结束扫描」接在前面文案后面，不覆盖它（N 要一直看得见）。
-                    // mac 的 DetectingRow 会自动追加动态点，所以这里不带省略号。
                     DetectingRow(text: model.showFinishingText && !model.scanPhase.isEmpty
                                        ? "\(model.scanPhase)，正在结束扫描"
                                        : model.scanPhase,
                                  progress: Double(model.scanScanned) / Double(max(model.scanTotal, 1)),
-                                 indeterminate: model.identifying)
+                                 indeterminate: model.identifying,
+                                 warmup: model.warmingUp)
                     RowDivider()
                 }
                 ForEach(Array(model.mergedDevices.enumerated()), id: \.element.id) { idx, m in
@@ -1464,28 +1461,90 @@ struct ShortcutTile: View {
 // MARK: - 设备分组「检测中」行
 
 /// 正在检测设备/扫描时的过渡行：旋转的进度圈 + 文字 + 动态省略号
+/// 转圈：用 CAShapeLayer + CABasicAnimation 驱动（Core Animation 直接渲染，
+/// 不依赖 SwiftUI 主线程重绘）。SwiftUI 那边再怎么刷 body，转圈都不受影响、不会卡。
+struct CASpinView: NSViewRepresentable {
+    var size: CGFloat = 14
+    var lineWidth: CGFloat = 2
+    var duration: Double = 0.9
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: CGRect(x: 0, y: 0, width: size, height: size))
+        v.wantsLayer = true
+        let layer = CAShapeLayer()
+        layer.fillColor = nil
+        // 用主题色（与 SwiftUI 版一致），不用系统高亮蓝（太艳）
+        layer.strokeColor = NSColor(srgbRed: 0.36, green: 0.42, blue: 0.95, alpha: 1.0).cgColor
+        layer.lineWidth = lineWidth
+        layer.lineCap = .round
+        layer.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        let r = (size - lineWidth) / 2
+
+        // ① 底色轨道：整圈淡淡的底色，让"没转到的那一段"也有依托（不是空白）
+        let track = CAShapeLayer()
+        track.fillColor = nil
+        track.strokeColor = NSColor(srgbRed: 0.36, green: 0.42, blue: 0.95, alpha: 0.16).cgColor
+        track.lineWidth = lineWidth
+        track.lineCap = .round
+        track.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        let fullPath = CGMutablePath()
+        fullPath.addArc(center: CGPoint(x: size / 2, y: size / 2), radius: r,
+                        startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        track.path = fullPath
+        v.layer?.addSublayer(track)
+
+        // ② 蓝色弧（70%），跟着 layer 旋转
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: size / 2, y: size / 2), radius: r,
+                    startAngle: 0, endAngle: .pi * 1.4, clockwise: false)
+        layer.path = path
+        v.layer?.addSublayer(layer)
+
+        let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+        anim.fromValue = 0
+        anim.toValue = -Double.pi * 2   // 逆时针（与原来 SwiftUI 版方向一致）
+        anim.duration = duration
+        anim.repeatCount = .infinity
+        anim.isRemovedOnCompletion = false
+        layer.add(anim, forKey: "spin")
+
+        // 显式约束到固定尺寸，避免 SwiftUI 给的 bounds 是 0
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.widthAnchor.constraint(equalToConstant: size).isActive = true
+        v.heightAnchor.constraint(equalToConstant: size).isActive = true
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator { var layer: CAShapeLayer? }
+}
+
 struct DetectingRow: View {
     let text: String
     var progress: Double? = nil     // 0..1，nil 表示不确定进度
     var indeterminate = false       // true：进度条改为彩色渐变循环流动（识别阶段）
+    var warmup = false              // true：预热阶段 —— 满格橙色占位条、不显示百分比
     @State private var spin = false
-    @State private var dots = 0
     @State private var flow: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 9) {
-                Circle()
-                    .trim(from: 0, to: 0.7)
-                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .frame(width: 14, height: 14)
-                    .rotationEffect(.degrees(spin ? 360 : 0))
-                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
-                Text(text.isEmpty ? "" : text + String(repeating: "·", count: dots))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                CASpinView(size: 14)
+                // 动态三个点（0.4 秒一档）。用 TimelineView(.animation) + 绝对时间取模，
+                // 不依赖 "from: .now"（那样视图一重建时间基准就跳、点会凝固）。
+                TimelineView(.animation(minimumInterval: 0.15)) { ctx in
+                    let n = Int(ctx.date.timeIntervalSinceReferenceDate / 0.4) % 4
+                    let base = text.isEmpty ? "正在预热，请稍后" : text
+                    Text(base + String(repeating: "·", count: n))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
-                if let p = progress, !indeterminate {
+                if !warmup, let p = progress, !indeterminate {
                     Text(verbatim: "\(Int(p * 100))%")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -1496,9 +1555,27 @@ struct DetectingRow: View {
                 let p = progress ?? 0
                 let w = geo.size.width
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.accent.opacity(progress == nil && !indeterminate ? 0.06 : 0.15))
-                    if indeterminate {
-                        // 识别阶段：整条进度条是彩色渐变，色相循环流动（无百分比进度）
+                    // 底色：预热阶段用淡橙（与预热氛围一致），其余用淡蓝
+                    Capsule().fill(warmup
+                                   ? Theme.warn.opacity(0.18)
+                                   : Theme.accent.opacity(progress == nil && !indeterminate ? 0.06 : 0.15))
+                    if warmup {
+                        // 预热阶段：橙色系渐变带，缓慢向右流动（与识别阶段的流动同机制，只是配色偏暖）
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.92, green: 0.60, blue: 0.20).opacity(0.30),
+                                        Color(red: 0.92, green: 0.60, blue: 0.20).opacity(0.85),
+                                        Color(red: 0.98, green: 0.78, blue: 0.42).opacity(0.55),
+                                        Color(red: 0.92, green: 0.60, blue: 0.20).opacity(0.30),
+                                    ],
+                                    startPoint: .leading, endPoint: .trailing
+                                )
+                            )
+                            .frame(width: w)
+                            .hueRotation(.degrees(flow * 90))   // 幅度小一点，避免变成其它色相
+                    } else if indeterminate {
                         Capsule()
                             .fill(
                                 LinearGradient(
@@ -1512,7 +1589,7 @@ struct DetectingRow: View {
                                 )
                             )
                             .frame(width: w)
-                            .hueRotation(.degrees(flow * 360))   // 色相循环流动
+                            .hueRotation(.degrees(flow * 360))
                     } else if progress != nil {
                         Capsule().fill(Theme.accent)
                             .frame(width: max(2, w * CGFloat(min(max(p, 0), 1))))
@@ -1523,17 +1600,14 @@ struct DetectingRow: View {
             .animation(.easeOut(duration: 0.55), value: progress ?? 0)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)     // +1pt 上下，补齐与"单设备行"的高度差
+        .padding(.vertical, 10)
         .onAppear {
             spin = true
-            if indeterminate {
-                // 色带持续向右流动，1.6 秒一轮
-                withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
+            if indeterminate || warmup {
+                // 识别阶段 / 预热阶段都需要渐变流动
+                withAnimation(.linear(duration: warmup ? 2.4 : 1.6).repeatForever(autoreverses: false)) {
                     flow = 1
                 }
-            }
-            Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
-                DispatchQueue.main.async { dots = (dots + 1) % 4 }
             }
         }
     }

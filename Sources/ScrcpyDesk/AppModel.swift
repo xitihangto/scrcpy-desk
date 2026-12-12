@@ -176,7 +176,13 @@ final class AppModel: ObservableObject {
     @Published var identifying = false
     @Published var scanTotal = 254
     @Published var discovered: [DiscoveredDevice] = []
-    @Published var scanPhase = "暂无设备"
+    // 初始为空：app 一起来就兜底显示"正在预热，请稍后…"，不会先闪"正在扫描"。
+    @Published var scanPhase = ""
+    /// true = 初始化预热阶段（固定 3.5 秒）：界面只显示"正在预热，请稍后" + 满格占位进度条，
+    /// 不参与总参数、不显示设备。预热结束（进入扫描）时置 false。
+    // 初始 true：app 一起来界面就是"正在预热 + 满格橙色条"，不会先空 1 秒再变。
+    // 非初始化的重新探测会在 redetectAll 里立刻置 false。
+    @Published var warmingUp = true
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
     @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
@@ -222,6 +228,9 @@ final class AppModel: ObservableObject {
     private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
     private var serialAlias: [String: String] = [:]
+    /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
+    /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
+    private var zombiePrefixes: Set<String> = []
     /// 扫描阶段最后一次显示的设备台数（识别阶段直接沿用，保证前后数字一致）
     private var scanDeviceCount = 0
     /// 本轮扫描里：第一次显示「发现 0 台」和「发现 1 台」的时刻（用于统计首个设备耗时）
@@ -329,6 +338,7 @@ final class AppModel: ObservableObject {
         ready = Tools.isReady
         loadPrefs()
         loadRecord()
+        loadZombiePrefixes()
         appendNow("Scrcpy Desk 启动")
         if demo {
             applyDemo()
@@ -362,14 +372,11 @@ final class AppModel: ObservableObject {
                 self.wiredFallback = false
                 try? FileManager.default.removeItem(at: Paths.deviceFile)
             }
-            // 启动时先杀一遍旧 server 再起干净的：上次崩溃/强退可能残留卡死的 server，
-            // 不清干净会连不上设备。退出时也 kill（见 shutdownAndKillServer），双保险。
-            _ = Shell.run(self.adbBin, ["kill-server"], timeout: Timeout.adbShort)
-            _ = Shell.run(self.adbBin, ["start-server"], timeout: Timeout.adbShort)
+            // kill/start 统一由 redetectAll 的预热阶段负责（避免重复做两次）
             // 从这里开始 == 用户点了一次「重新探测」
             self.main {
                 self.booted = true
-                self.redetectAll()
+                self.redetectAll(isInitial: true)
             }
         }
         startWatching()
@@ -384,24 +391,40 @@ final class AppModel: ObservableObject {
     private func startWatching() {
         watchTimer?.invalidate()
         watchTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            self?.pollDevices()
+            guard let self else { return }
+            self.pollDevices()
+            self.retryOfflineWireless()
         }
     }
 
-    /// adb 有时会把已关机/断网的设备继续标成 device，用一次 TCP 探测把它清掉
-    /// 模拟器 / 本机回环 / QEMU 用户态网络的 adb 条目不属于"手机"，一律丢掉
-    private static func isNoiseSerial(_ serial: String) -> Bool {
+    /// 掉线的无线设备自动重连：每轮 2 秒轮询都把"已知地址但现在离线"的设备挨个 connect 一次。
+    /// 连上了不用在这里改状态 —— 下一轮轮询看到它在 adb 里就会自动标回在线。
+    /// 纯后台、不占界面，不做节流。
+    private func retryOfflineWireless() {
+        guard ready, !demo, !running, !busy,
+              !redetecting, !scanRunning, !progressFilling, !identifying else { return }
+        let targets = presence.values
+            .filter { !$0.isOnline && !$0.lastIP.isEmpty }
+            .map { "\($0.lastIP):5555" }
+        guard !targets.isEmpty else { return }
+        for addr in targets {
+            debugLog("[自动重连] 尝试 \(addr)")
+            adbQueue.async { [weak self] in
+                guard let self else { return }
+                let r = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+                let out = r.output.lowercased()
+                let ok = out.contains("connected to") && !out.contains("failed")
+                self.debugLog("[自动重连] \(addr) \(ok ? "成功" : "失败")")
+            }
+        }
+    }
+
+private static func isNoiseSerial(_ serial: String) -> Bool {
         let s = serial.lowercased()
         return s.hasPrefix("emulator-") || s.hasPrefix("127.0.0.1:")
             || s.hasPrefix("10.0.2.") || s.hasPrefix("localhost")
             || s == "adb" || s.hasPrefix("adb:") || s.hasPrefix("adb.exe")   // adb 自身留下的伪条目
     }
-
-    // MARK: 最高优先级原则（用户 2026-12-05 定，实测确认）
-    // 投屏运行期间，绝不允许轮询网络状态、探测端口、断开连接或重启 adb server。
-    // 历史上就是每 2 秒的端口探测在负载高时超时一次，我们主动 adb disconnect，
-    // 把正在用的传输砍掉，表现为"投屏看着看着自己断"。
-    // 运行中允许做的只有：读 adb devices（纯查询），以及 UI 状态刷新。
 
     private func pruneDeadDevices(_ list: [Device]) -> [Device] {
         // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
@@ -529,7 +552,12 @@ final class AppModel: ObservableObject {
         lastPruneAt = Date()
         for dev in stale {
             _ = Shell.run(adbBin, ["disconnect", dev.serial], timeout: 5)
-            append("🧹 已断开失效的 adb 连接：\(dev.serial)")
+        }
+        // 聚合成一条，别一个 IP 一条刷屏（僵尸网段可能残留几十上百条）
+        if stale.count == 1 {
+            append("🧹 已断开失效的 adb 连接：\(stale[0].serial)")
+        } else {
+            append("🧹 已断开 \(stale.count) 条失效的 adb 连接")
         }
         main { self.refresh() }
     }
@@ -757,7 +785,7 @@ final class AppModel: ObservableObject {
 
     /// 1 号卡片的「重新探测」= 三合一总探测：
     /// 刷新 adb 设备列表（含 USB 总线探测）+ 强制扫描局域网，相当于不重启 App 的重新初始化。
-    func redetectAll() {
+    func redetectAll(isInitial: Bool = false) {
         guard !demo, ready else { return }
         // 投屏期间不做重新探测：本方法会先清空 devices / presence，
         // 而后续 startScan 又被 !running 拦下 —— 会卡在"探测中却没扫描"的死状态。
@@ -767,37 +795,72 @@ final class AppModel: ObservableObject {
             debugLog("[重新探测] 投屏中，忽略本次请求")
             return
         }
-        append("🔄 重新探测（设备 + 局域网 + USB）…")
-        debugLog("[操作] 点了「重新探测」")
-        // 先清空设备列表：旧状态可能已经落后，探测期间一律当"暂不存在"
+        // 预热 UI 状态**同步一次性设好**（在进异步之前）：3.5 秒内界面纹丝不动，绝不改任何 @Published。
         redetecting = true
         devices = []
         discovered = []
-        // 关键：总状态也要清空 —— 否则扫描出来的还是老设备，
-        // 会被当成"已存在"而不发「列表加入设备」，用户看不到设备重新出现的过程
         presence.removeAll()
-        serialAlias.removeAll()   // 映射也一起清空（重新探测 = 从零开始）
+        serialAlias.removeAll()
         announcedKeys.removeAll()
-        // 重新探测不需要"启动服务"阶段（server 已经在跑），直接进扫描
-        scanPhase = "正在扫描，发现 0 台设备"
-        // 再刷新设备（USB 总线 + 记录对齐）+ 强制扫描局域网
+        if isInitial {
+            warmingUp = true
+            scanPhase = "正在预热，请稍后"
+            debugLog("[操作] 启动初始化（预热 3s + 扫描识别）")
+        } else {
+            warmingUp = false
+            scanPhase = "正在扫描，发现 0 台设备"
+            append("🔄 重新探测（设备 + 局域网 + USB）…")
+            debugLog("[操作] 点了「重新探测」")
+        }
+
+        // 阶段一（仅初始化）：预热 —— kill + start server + TCP 扫网段排僵尸，固定 3.5 秒。
+        // 全程只动后台，不碰任何界面状态（设备栏就是死的"正在预热"）。
+        let warmT0 = Date()
         adbQueue.async { [weak self] in
             guard let self else { return }
-            // 关键：先断开所有无线 adb 连接，重新探测 = 从零开始。
-            // 否则 adb 里残留的旧连接会被 finalizeScan 合并进来，
-            // 出现"只扫到 1 台却显示 2 台"的不一致。
-            let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
-            self.debugLog("[重新探测] 断开前 adb=\(stale.joined(separator: ", "))")
-            if !stale.isEmpty {
-                self.append("🔌 清空已有设备，断开旧的连接，准备开始…")
-                for addr in stale {
-                    let r = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
-                    self.debugLog("[重新探测] disconnect \(addr) → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            var prefilled: [String]?
+            if isInitial {
+                _ = Shell.run(self.adbBin, ["kill-server"], timeout: Timeout.adbShort)
+                // kill-server 偶尔杀不掉僵死的 server（实测会出现 5037 被占、之后所有 connect
+                // 报 "No route to host"）。这里补一道强制清理，只杀我们自己这个 adb 的 server 进程。
+                _ = Shell.run("/usr/bin/pkill", ["-f", self.adbBin + ".*server"], timeout: 2)
+                Thread.sleep(forTimeInterval: 0.3)
+                _ = Shell.run(self.adbBin, ["start-server"], timeout: Timeout.adbShort)
+                self.main { self.append("🚀 启动初始化，正在启动 adb server …") }
+                // TCP 扫所有网段（跳过已记录的僵尸 /24）
+                let prefixes = LocalNetwork.scanPrefixes(recordIP: self.record?.ip)
+                let myIPs = Set(LocalNetwork.lanIPv4s().map { $0.ip })
+                let active = prefixes.filter { !self.zombiePrefixes.contains($0.prefix) }
+                let hosts = active
+                    .flatMap { p in (1...254).map { h in (host: "\(p.prefix).\(h)", bind: p.bind) } }
+                    .filter { !myIPs.contains($0.host) }
+                let raw = hosts.isEmpty ? [] : self.probeAll(hosts, port: self.record?.port ?? 5555, timeout: 600) { _ in }
+                prefilled = self.classifyZombies(raw)
+                self.debugLog(String(format: "[预热] kill+start+TCP 用时 %.2fs，命中 %d，去僵尸后 %d",
+                                     Date().timeIntervalSince(warmT0), raw.count, prefilled?.count ?? 0))
+            }
+
+            // 阶段二：预热补足到 3.5 秒（异步等待，不阻塞线程），然后一次性切到扫描阶段。
+            // mac 预热固定 3 秒（win 保持 3.5，属平台差异）
+            let remain = isInitial ? max(0, 3.0 - Date().timeIntervalSince(warmT0)) : 0
+            DispatchQueue.global().asyncAfter(deadline: .now() + remain) {
+                self.adbQueue.async {
+                    let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
+                    if !stale.isEmpty {
+                        self.debugLog("[重新探测] 断开 \(stale.count) 条旧连接")
+                        for addr in stale {
+                            _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                        }
+                    }
+                    self.performRefresh()
+                    self.main {
+                        // 预热→扫描切换**一次性完成**：清预热标志 + 设扫描文案，同一帧，无中间态
+                        self.warmingUp = false
+                        self.scanPhase = "正在扫描，发现 0 台设备"
+                        self.startScan(reason: "🌐 正在扫描局域网和 USB 设备…", prefilledHits: prefilled)
+                    }
                 }
             }
-            self.debugLog("[重新探测] 断开后 adb=\(Self.adbDevices(self.adbBin).map { $0.serial }.joined(separator: ", "))")
-            self.performRefresh()
-            self.main { self.startScan(reason: "🌐 正在扫描局域网和 USB 设备…") }
         }
     }
 
@@ -943,17 +1006,36 @@ final class AppModel: ObservableObject {
                 if !sn.isEmpty { onlineSNs.insert(sn) }
             }
         }
-        for (key, st) in presence where !onlineSNs.contains(key) {
-            // 这条离线记录的 SN 如果已经在在线行里出现过，说明是同一台，跳过
-            if !st.serial.isEmpty, onlineSNs.contains(st.serial) { continue }
-            guard !st.serial.isEmpty || !st.name.isEmpty || !st.model.isEmpty else { continue }
+        // 离线行之间也要按 SN 去重：同一台设备可能同时留下"SN 作 key"和"ip:port 作 key"
+        // 两条离线记录，只跟在线行比会重复显示两行离线。
+        // 先处理 key == serial 的（信息最全），再处理其余，保证留下的是完整那条。
+        var seenSN = onlineSNs
+        // 已有行里出现过的"地址"（ip:port 形式）：用来兜住"同一台设备一行是 ip:port、
+        // 一行是 SN"却因 serialAlias 缺失关联不上的情况，避免重复两行。
+        var coveredAddr = Set<String>()
+        for r in rows {
+            if let d = r.wireless ?? r.usb ?? r.other { coveredAddr.insert(d.serial) }
+        }
+        func appendOfflineRow(_ key: String, _ st: DevicePresence) {
+            if onlineSNs.contains(key) { return }
+            if !st.serial.isEmpty, seenSN.contains(st.serial) { return }
+            if !st.lastIP.isEmpty, coveredAddr.contains("\(st.lastIP):5555") { return }
+            guard !st.serial.isEmpty || !st.name.isEmpty || !st.model.isEmpty else { return }
+            if !st.serial.isEmpty { seenSN.insert(st.serial) }
             // 用一条 offline 的占位记录撑起这一行（serial 优先用 SN，其次上次 IP）
             let serial = !st.serial.isEmpty ? st.serial
                        : (!st.lastIP.isEmpty ? "\(st.lastIP):5555" : key)
+            coveredAddr.insert(serial)
             let placeholder = Device(serial: serial, state: "offline",
                                      model: st.model, isUSB: false)
             rows.append(MergedDevice(key: key, wireless: nil, usb: nil,
                                      other: placeholder, isTV: st.isTV))
+        }
+        for (key, st) in presence where key == st.serial {
+            appendOfflineRow(key, st)
+        }
+        for (key, st) in presence where key != st.serial {
+            appendOfflineRow(key, st)
         }
 
         // 第二次归并（补漏）：刚连上无线、机型缓存里还没有它的 SN 时，上面会分成两行。
@@ -1339,6 +1421,11 @@ final class AppModel: ObservableObject {
         let suspects = presence.keys.filter { !seenKeys.contains($0) }
         if !suspects.isEmpty {
             let recheck = Self.adbDevices(adbBin)
+            // ip → SN 对照：把"没学到 SN 的旧 ip 记录"并到"已知 SN 的记录"上
+            var ipToSN: [String: String] = [:]
+            for (_, st) in presence where !st.serial.isEmpty && !st.lastIP.isEmpty {
+                ipToSN[st.lastIP] = st.serial
+            }
             var stillDead: [String] = []
             for key in suspects {
                 guard var st = presence[key] else { continue }
@@ -1347,6 +1434,19 @@ final class AppModel: ObservableObject {
                     presence.removeValue(forKey: key)
                     debugLog("[总参数] \(key) 是 \(st.serial) 的旧地址记录，已合并删除")
                     continue
+                }
+                // 这条没学到 SN，但同 IP 已有已知 SN 的记录 → 同一台设备，删掉这条，
+                // 否则设备栏会出现两行离线（一行 SN、一行 ip:port）。
+                if st.serial.isEmpty {
+                    var ip = st.lastIP
+                    if ip.isEmpty, key.contains(":") {
+                        ip = String(key.split(separator: ":").first ?? "")
+                    }
+                    if !ip.isEmpty, let sn = ipToSN[ip], sn != key {
+                        presence.removeValue(forKey: key)
+                        debugLog("[总参数] \(key) 与 \(sn) 同 IP，旧地址记录已合并删除")
+                        continue
+                    }
                 }
                 guard st.isOnline || st.hasUSB || st.hasWifi else { continue }
                 // ① 再查一次 adb devices
@@ -1533,9 +1633,8 @@ final class AppModel: ObservableObject {
             let bad = ["unknown", "null", "0", "android"]
             if !v.isEmpty && !bad.contains(v.lowercased()) {
                 market = v
-                if ProcessInfo.processInfo.arguments.contains("--measure") {
-                    append("🔤 市场名取自 \(key)：\(v)")
-                }
+                // 开发者信息，只进隐式日志，不上界面
+                debugLog("[市场名] 取自 \(key)：\(v)")
                 break
             }
         }
@@ -1775,7 +1874,7 @@ final class AppModel: ObservableObject {
         record = nil
         prefs = Prefs()
         discovered = []
-        scanPhase = "暂无设备"
+        scanPhase = "正在扫描，发现 0 台设备"
         targetSerial = ""
         userSelectedSerial = ""
         autoDetectedUSB = ""
@@ -1853,7 +1952,29 @@ final class AppModel: ObservableObject {
 
     // MARK: 局域网探测
 
-    func startScan(reason: String? = nil) {
+    /// 僵尸网段判定：一个 /24 里命中 > 200 一定是异常网络（VPN 隧道 / 防火墙全端口回 SYN-ACK），整段丢弃。
+    /// 返回去掉僵尸后的命中列表（真网段）。
+    @discardableResult
+    private func classifyZombies(_ found: [String]) -> [String] {
+        var liveHits = found
+        let grouped = Dictionary(grouping: found) { ip -> String in
+            ip.split(separator: ".").prefix(3).joined(separator: ".")
+        }
+        var changed = false
+        for (prefix, ips) in grouped where ips.count > 200 {
+            debugLog("[僵尸网段] \(prefix).0/24 命中 \(ips.count)/254，整段跳过")
+            liveHits.removeAll { $0.hasPrefix(prefix + ".") }
+            // 记录 /24 前缀（不是 /8）：避免 192.168.65.x 这类僵尸把真网卡整个 /8 误杀
+            if !zombiePrefixes.contains(prefix) {
+                zombiePrefixes.insert(prefix)
+                changed = true
+            }
+        }
+        if changed { saveZombiePrefixes() }
+        return liveHits
+    }
+
+    func startScan(reason: String? = nil, prefilledHits: [String]? = nil) {
         if demo {
             append("🧪 DEMO：扫描用预置的两台模拟设备代替")
             scanRunning = true
@@ -1894,7 +2015,9 @@ final class AppModel: ObservableObject {
         discovered = []
         // 文案统一成「正在扫描，发现 N 台设备…」，N 跟着真实计数走
         let usbSNs = Set(Self.adbDevices(adbBin).filter { $0.isUSB && $0.online }.map { $0.serial })
-        scanDeviceCount = usbSNs.count
+        // TCP 扫描阶段 N 从 0 起（不提前把 USB 算进来，避免阶段切换时数字跳变）；
+        // 进入"真网段 adb 确认"阶段时再把 USB 数作为起点。
+        scanDeviceCount = 0
         firstZeroAt = Date()
         firstOneLogged = false
         // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是 scanDeviceCount，
@@ -1917,37 +2040,70 @@ final class AppModel: ObservableObject {
             self.debugLog("[扫描前] adb devices 里有 \(Self.adbDevices(self.adbBin).count) 条："
                 + Self.adbDevices(self.adbBin).map { $0.serial }.joined(separator: ", "))
             let scanT0 = Date()
-            // 只扫一轮：超时直接取 1.5s，兼顾锁屏/省电时首包慢的情况（不再扫两遍）
-            let found = self.probeAll(hosts, port: port, timeout: 300,
-                                      usbSNs: usbSNs,
-                                      onHit: { [weak self] n in
-                                          // N = USB 数 + 已确认的新设备数（probeAll 里已按 SN 去重）。
-                                          // 不含纯 TCP 命中 —— 僵尸也不会把它顶上去，所以 N 只增不减。
-                                          self?.main {
-                                              self?.scanDeviceCount = n
-                                              self?.scanPhase = "正在扫描，发现 \(n) 台设备"
-                                          }
-                                      }) { done in
-                self.main { self.rawScanned = done }
+
+            // ① 纯 TCP 扫一遍（不做任何 adb，N 保持 USB 数不变）
+            // 超时 600ms：兼顾锁屏/省电时首包慢的设备（实测锁屏时可达 465ms），
+            // 并发下整体耗时仍 ≈ 一个超时周期，不影响固定流程节奏。
+            let found: [String]
+            if let pre = prefilledHits {
+                // 初始化：直接复用预热阶段扫好的结果，不再重扫（避免排两次僵尸）
+                found = pre
+                self.main { self.rawScanned = hosts.count }
+                self.debugLog("[扫描] 复用预热结果：\(pre.count) 个命中（不重扫）")
+            } else {
+                found = self.probeAll(hosts, port: port, timeout: 600) { done in
+                    self.main { self.rawScanned = done }
+                }
+                self.debugLog(String(format: "[扫描结束] 总耗时 %.2fs 命中 %d 个：%@", Date().timeIntervalSince(scanT0), found.count, found.joined(separator: ", ")))
             }
 
-            self.debugLog(String(format: "[扫描结束] 总耗时 %.2fs 命中 %d 个：%@", Date().timeIntervalSince(scanT0), found.count, found.joined(separator: ", ")))
-            // 僵尸网段判定：一个 /24 里命中超过 200 个端口"开放"，一定是异常网络
-            // （VPN 隧道 / 防火墙全端口回 SYN-ACK），真实局域网不可能有 200 台设备同时开着 5555。
-            // 这种网段不做 adb 验证 —— 否则会往列表里塞几百行"设备离线"。
-            var liveHits = found
-            var zombiePrefixes: [String] = []
-            let grouped = Dictionary(grouping: found) { ip -> String in
-                ip.split(separator: ".").prefix(3).joined(separator: ".")
-            }
-            for (prefix, ips) in grouped where ips.count > 200 {
-                zombiePrefixes.append("\(prefix).0/24 命中 \(ips.count)/254")
-                liveHits.removeAll { $0.hasPrefix(prefix + ".") }
-            }
-            for z in zombiePrefixes {
-                self.debugLog("[僵尸网段] \(z)，已跳过 adb 验证")
-            }
+            // ② 僵尸网段判定（幂等：僵尸 /24 已在预热排过并落盘，扫网段时已跳过，
+            //    这里再判一次什么也判不到，但保留可兜住"新装 VPN 产生新僵尸段"的意外情况）
+            let liveHits = self.classifyZombies(found)
             self.debugLog("[僵尸判定后] liveHits=\(liveHits.count) 个：\(liveHits.joined(separator: ", "))")
+
+            // ③ 只对真网段做 adb 确认，边确认边涨 N（N = USB 数 + 已确认的新设备数，只增不减）
+            // 到这里才把 USB 数作为 N 的起点（TCP 阶段一直是 0）
+            self.main {
+                self.scanDeviceCount = usbSNs.count
+                self.scanPhase = "正在扫描，发现 \(usbSNs.count) 台设备"
+            }
+            var counted = 0
+            var snSeen = usbSNs
+            for ip in liveHits {
+                let addr = "\(ip):\(port)"
+                _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+                let meta = self.fetchMeta(serial: addr)
+                let sn = meta.sn
+                let dup = !sn.isEmpty && snSeen.contains(sn)
+                if !dup {
+                    counted += 1
+                    if !sn.isEmpty { snSeen.insert(sn) }
+                    // 固化「地址 → SN」映射（唯一合法的从地址得到 SN 的途径）。
+                    // 少了这句，后续 deviceKey(ip:port) 查不到 SN，会退化成 ip:port 作 key，
+                    // 导致同一台设备出现两行（在线 ip:port 行 + 离线 SN 行）。
+                    if !sn.isEmpty {
+                        self.serialAlias[addr] = sn
+                    }
+                    // 拿到的参数一个都不丢：直接进总参数
+                    let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
+                                         market: meta.market.isEmpty ? nil : meta.market,
+                                         android: meta.android, lastIP: ip,
+                                         lastSeen: Self.stamp(), isTV: meta.isTV)
+                    let key = sn.isEmpty ? addr : sn
+                    var st = self.presence[key] ?? DevicePresence()
+                    st.apply(kd, displayName: [meta.brand, meta.market.isEmpty ? meta.model : meta.market]
+                        .filter { !$0.isEmpty }.joined(separator: " "))
+                    st.hasWifi = true
+                    st.isOnline = true
+                    self.presence[key] = st
+                    let n = usbSNs.count + counted
+                    self.main {
+                        self.scanDeviceCount = n
+                        self.scanPhase = "正在扫描，发现 \(n) 台设备"
+                    }
+                }
+            }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
             //   ① 扫描进度条补满到 100%（2 秒打底，真实更久就按真实）
             //   ② 尾声显示「正在结束扫描」
@@ -2225,30 +2381,31 @@ final class AppModel: ObservableObject {
     /// 纯 TCP 探测：只返回"端口可达"的 IP，**不做任何 adb connect / 识别**。
     /// 识别（含僵尸网段拦截）由调用方在扫描全部结束后统一处理 ——
     /// 否则边扫边 connect 会往 adb 里塞进成百上千条僵尸连接。
+    /// 纯 TCP 探测：只返回"端口可达"的 IP，**不做任何 adb connect / 识别**。
+    /// 僵尸判定、adb 确认、N 统计都由调用方在扫描全部结束后处理。
     private func probeAll(_ hosts: [(host: String, bind: String)], port: Int, timeout: Int32,
-                          usbSNs: Set<String> = [],
-                          onHit: ((Int) -> Void)? = nil,
                           onProgress: @escaping (Int) -> Void) -> [String] {
         let lock = NSLock()
         var done = 0
         var hits: [String] = []
-        var counted = 0        // 已确认的新设备数（不含 USB 重复）
         // 【仅调试】SLOW_SCAN_SECONDS=秒：期望整段扫描大约花这么多秒，
         // 每个地址的延迟由程序自己算（目标秒数 ÷ 地址数）。
         // 只影响扫描耗时，不碰任何固定流程 / 进度条 / 文案逻辑。
-        let slowTargetSec = TimeInterval(ProcessInfo.processInfo.environment["SLOW_SCAN_SECONDS"] ?? "") ?? 0
+        // 参数 --slow-scan=N 优先（不用另造 slow.app）；环境变量 SLOW_SCAN_SECONDS 保留作兜底
+        let slowArg = ProcessInfo.processInfo.arguments
+            .first { $0.hasPrefix("--slow-scan=") }?
+            .replacingOccurrences(of: "--slow-scan=", with: "")
+        let slowTargetSec = TimeInterval(slowArg ?? ProcessInfo.processInfo.environment["SLOW_SCAN_SECONDS"] ?? "") ?? 0
         let slowPerHost = (slowTargetSec > 0 && !hosts.isEmpty)
             ? slowTargetSec / Double(hosts.count) : 0
         if slowPerHost > 0 {
             debugLog(String(format: "[调试] 慢扫描：目标 %.1fs / %d 个地址 → 每个 %.1fms",
                             slowTargetSec, hosts.count, slowPerHost * 1000))
         }
+        // 全部一起并发（不分批）：所有地址一次性丢进 concurrent 队列，靠 GCD 线程池跑。
         let queue = DispatchQueue(label: "scrcpy.probe", attributes: .concurrent)
-
         let group = DispatchGroup()
         for host in hosts {
-            // 【调试】慢扫描：每个地址固定延迟（与 Windows 版完全一致的方式），
-            // 发任务的循环被节流，整体扫描耗时 ≈ 地址数 × 延迟。
             if slowPerHost > 0 {
                 Thread.sleep(forTimeInterval: slowPerHost)
             }
@@ -2266,34 +2423,6 @@ final class AppModel: ObservableObject {
                 let progress = done
                 if ok { hits.append(host.host) }
                 lock.unlock()
-                if ok {
-                    // 命中当场 adb connect 取 SN，与 USB 比对去重，去重后的台数才是 N。
-                    // 僵尸网段在调用方已经剔除，这里不会连到僵尸。
-                    let addr = "\(host.host):\(port)"
-                    _ = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-                    let meta = self.fetchMeta(serial: addr)
-                    let sn = meta.sn
-                    let dup = !sn.isEmpty && usbSNs.contains(sn)
-                    lock.lock()
-                    if !dup { counted += 1 }
-                    let n = usbSNs.count + counted
-                    lock.unlock()
-                    // 拿到的参数一个都不丢：直接进总参数（market 之类后面要用）
-                    if !dup, !sn.isEmpty || !meta.model.isEmpty || !meta.market.isEmpty {
-                        let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
-                                             market: meta.market.isEmpty ? nil : meta.market,
-                                             android: meta.android, lastIP: host.host,
-                                             lastSeen: Self.stamp(), isTV: meta.isTV)
-                        let key = sn.isEmpty ? addr : sn
-                        var st = self.presence[key] ?? DevicePresence()
-                        st.apply(kd, displayName: [meta.brand, meta.market.isEmpty ? meta.model : meta.market]
-                            .filter { !$0.isEmpty }.joined(separator: " "))
-                        st.hasWifi = true
-                        st.isOnline = true
-                        self.presence[key] = st
-                    }
-                    onHit?(n)
-                }
                 if progress % 4 == 0 || ok {
                     onProgress(progress)
                 }
@@ -2813,7 +2942,8 @@ final class AppModel: ObservableObject {
         Thread.sleep(forTimeInterval: 0.3)
         _ = Shell.run(adbBin, ["kill-server"], timeout: 2)
         // 兜底：若 kill-server 没把进程干掉，强制结束 adb server 进程
-        _ = Shell.run("/usr/bin/pkill", ["-f", "adb.*server"], timeout: 1)
+        // 只杀我们自己这个 adb 的 server 进程，避免波及 Android Studio 等其他工具
+        _ = Shell.run("/usr/bin/pkill", ["-f", adbBin + ".*server"], timeout: 1)
         debugLog("[退出] 已关闭 adb server")
     }
 
@@ -2958,6 +3088,24 @@ final class AppModel: ObservableObject {
     // 设备信息一律不落盘（见 UI_FLOW.md「不落盘任何设备信息」）。
     // record 只作为内存里的临时状态存在，重启后从零开始。
     private func loadRecord() { /* 不读磁盘 */ }
+
+    /// 加载僵尸 /24 清单（文件不存在就空）
+    private func loadZombiePrefixes() {
+        guard let data = try? Data(contentsOf: Paths.zombieFile),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return }
+        zombiePrefixes = Set(arr)
+        debugLog("[僵尸清单] 已加载 \(arr.count) 个 /24：\(arr.sorted().joined(separator: ","))")
+    }
+
+    private func saveZombiePrefixes() {
+        guard !demo else { return }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(zombiePrefixes.sorted()) {
+            try? data.write(to: Paths.zombieFile)
+        }
+        debugLog("[僵尸清单] 已保存 \(zombiePrefixes.count) 个 /24：\(zombiePrefixes.sorted().joined(separator: ","))")
+    }
 
     private func saveRecord(_ rec: DeviceRecord) { /* 不写磁盘 */ }
 
