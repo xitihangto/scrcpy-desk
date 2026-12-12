@@ -333,6 +333,28 @@ final class AppModel: ObservableObject {
     private var announcedKeys: Set<String> = []
     /// 待发的「列表加入已识别设备」日志（key, 是否电视）。收尾时和设备栏同一帧输出。
     private var pendingJoinLogs: [(String, Bool)] = []
+    /// 本轮扫描已确认的 USB 设备（serial 本身就是 SN）。
+    /// USB 连接与否在扫描开始前就已确定，所以和 WiFi 候选一起在上屏那一帧出现，
+    /// 不再等上屏后的第一轮轮询补 —— 否则界面的有线标记会晚 1~2 秒才冒出来。
+    private var pendingUSBDevices: [Device] = []
+
+    /// 本轮扫描的最终设备列表：已验证的 WiFi 候选 + 已确认的 USB 设备。
+    /// 预填充与收尾都走这里，保证两处算出来的设备栏完全一致。
+    private func scanResultDevices() -> [Device] {
+        var list: [Device] = []
+        for d in discovered where d.verified {
+            list.append(Device(serial: "\(d.ip):\(d.port)", state: "device",
+                               model: d.model, isUSB: false))
+        }
+        list.append(contentsOf: pendingUSBDevices)
+        return list
+    }
+
+    /// 本轮扫描结果的设备台数，按身份（SN）去重 —— 同一台手机同时有 USB 和 WiFi
+    /// 两条记录也只算一台，否则「N 台在线」和自动选用都会被多算一次。
+    private func scanResultCount() -> Int {
+        Set(scanResultDevices().map { deviceKey($0) }).count
+    }
 
     init() {
         ready = Tools.isReady
@@ -802,6 +824,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         presence.removeAll()
         serialAlias.removeAll()
         announcedKeys.removeAll()
+        pendingUSBDevices = []
         if isInitial {
             warmingUp = true
             scanPhase = "正在预热，请稍后"
@@ -2006,6 +2029,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         redetecting = true          // 任何扫描期间：不 prune、不显示缓存设备（与「重新探测」一致）
         devices = []                // 先清空，扫完再列
         presence.removeAll()        // 总状态同步清空
+        pendingUSBDevices = []
         scanStartAt = Date()
         rawScanned = 0
         display75At = nil
@@ -2037,9 +2061,39 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
 
-            self.debugLog("[扫描前] adb devices 里有 \(Self.adbDevices(self.adbBin).count) 条："
-                + Self.adbDevices(self.adbBin).map { $0.serial }.joined(separator: ", "))
+            let preList = Self.adbDevices(self.adbBin)
+            self.debugLog("[扫描前] adb devices 里有 \(preList.count) 条："
+                + preList.map { $0.serial }.joined(separator: ", "))
             let scanT0 = Date()
+
+            // USB：连接与否在扫描开始前就已确定，信息当场读齐（与 win 端 lived 一致）。
+            //    以前只把 USB 台数当「发现 N 台」的计数用，上屏那一帧的设备栏和总参数
+            //    都不含 USB，界面的有线标记要等上屏后第一轮轮询才补上。
+            var usbDevs: [Device] = []
+            for d in preList where d.isUSB && d.online {
+                let meta = self.fetchMeta(serial: d.serial)
+                let sn = meta.sn.isEmpty ? d.serial : meta.sn
+                if !sn.isEmpty {
+                    let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
+                                         market: meta.market.isEmpty ? nil : meta.market,
+                                         android: meta.android, lastIP: "",
+                                         lastSeen: Self.stamp(), isTV: meta.isTV)
+                    var st = self.presence[sn] ?? DevicePresence()
+                    st.apply(kd, displayName: [meta.brand, meta.market.isEmpty ? meta.model : meta.market]
+                        .filter { !$0.isEmpty }.joined(separator: " "))
+                    st.hasUSB = true
+                    st.isOnline = true
+                    self.presence[sn] = st
+                    // USB 的 serial 通常就是 SN；万一读到的 SN 不一样，固化映射，
+                    // 让 deviceKey 仍归一到同一个身份（连接设备时读到的 SN，唯一合法途径）
+                    if sn != d.serial { self.serialAlias[d.serial] = sn }
+                }
+                usbDevs.append(Device(serial: d.serial, state: "device", model: meta.model, isUSB: true))
+                // 收尾的 identifyOnline 不必再读一遍（它在主线程上跑）
+                self.identifiedThisSession.insert(d.serial)
+                self.debugLog("[识别] USB \(d.serial) → \(meta.brand) \(meta.model)（hasUSB=true）")
+            }
+            self.main { self.pendingUSBDevices = usbDevs }
 
             // ① 纯 TCP 扫一遍（不做任何 adb，N 保持 USB 数不变）
             // 超时 600ms：兼顾锁屏/省电时首包慢的设备（实测锁屏时可达 465ms），
@@ -2243,35 +2297,34 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 把已经识别好的设备立刻填进设备栏，并把 active 的选择也一并做掉。
     /// 假识别阶段调用：停留结束那一帧直接是最终状态，收尾时不再重复填充。
     private func prefillDeviceBar() {
-        let ready = discovered.filter { $0.verified }
-        guard !ready.isEmpty else { return }
-        var list: [Device] = []
-        for d in ready {
-            let addr = "\(d.ip):\(d.port)"
-            list.append(Device(serial: addr, state: "device", model: d.model, isUSB: false))
-        }
+        let list = scanResultDevices()
+        guard !list.isEmpty else { return }
         // 分层：预填充只建「总参数」（数据层），**不动 devices/merged**（显示层）。
         // 否则设备栏一有内容，探测行就被收掉，假识别这一段会露出空白。
         //
         // ⚠️ 这里**不做** pruneDeadDevices：它会逐台做 600ms TCP 探测并 adb disconnect，
         // 既卡主线程，又可能在设备刚识别完时误杀（表现为设备闪一下就消失）。
         // 设备刚验证通过，直接信任。
-        scanDeviceCount = ready.count
+        scanDeviceCount = scanResultCount()
         seedPresence(list)
 
-        // active 选择（规则与 refreshDevices 一致）：presence 标记的 → 只有一台在线时才自动选
-        var onlineSerials: [String] = []
+        // active 选择（规则与 refreshDevices 一致）：presence 标记的 → 只有一台在线时才自动选。
+        // 台数按身份（SN）去重：同一台手机同时有 USB 和 WiFi 两条记录也只算一台。
+        var onlineKeys = Set<String>()
         var pickedSerial: String?
+        var firstOnline: String?
         for d in list where d.online {
-            onlineSerials.append(d.serial)
-            if presence[deviceKey(d)]?.isPicked == true, pickedSerial == nil {
+            let k = deviceKey(d)
+            onlineKeys.insert(k)
+            if firstOnline == nil { firstOnline = d.serial }
+            if presence[k]?.isPicked == true, pickedSerial == nil {
                 pickedSerial = d.serial
             }
         }
         if let p = pickedSerial {
             targetSerial = p
-        } else if onlineSerials.count == 1 {
-            targetSerial = onlineSerials[0]
+        } else if onlineKeys.count == 1 {
+            targetSerial = firstOnline ?? ""
         } else {
             targetSerial = ""
         }
@@ -2282,7 +2335,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private func runFakeIdentifyThenShow() {
         let ips = pendingIdentifyIPs
         let port = pendingIdentifyPort
-        if ips.isEmpty {
+        // 纯 USB（一个 WiFi 候选都没有）也要走固定流程：不能直接跳到收尾，
+        // 否则就没有「正在识别」这一段，USB 会在没有预填充的情况下上屏。
+        if ips.isEmpty && pendingUSBDevices.isEmpty {
             showFinishingText = false
             finalizeScan(force: true)
             return
@@ -2306,6 +2361,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 }
                 if dev.verified { self.detectTVIfNeeded(serial: "\(ip):\(port)") }
             }
+            // 纯 USB 时循环一次都不进，这里补一次预填充，保证上屏那一帧就是最终状态
+            if ips.isEmpty { self.main { self.prefillDeviceBar() } }
             let elapsed = Date().timeIntervalSince(start)
             // 兜底：识别代码（含电视判定）全部串行跑完之后才会走到这里，
             // 再按 ≥1.5 秒补足停留，然后才进 UI。
@@ -2604,17 +2661,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 总参数 / active 已在假识别阶段（prefillDeviceBar）建好；
                 // 这里才填设备栏（显示层），保证探测行与设备栏不会同时消失/出现。
                 main {
-                    let ready = self.discovered.filter { $0.verified }
-                    if !ready.isEmpty {
-                        var list: [Device] = []
-                        for d in ready {
-                            list.append(Device(serial: "\(d.ip):\(d.port)", state: "device",
-                                               model: d.model, isUSB: false))
-                        }
+                    let list = self.scanResultDevices()
+                    if !list.isEmpty {
                         let pruned = self.pruneDeadDevices(list)
                         self.devices = pruned
                         self.identifyOnline(pruned)
-                        self.scanDeviceCount = ready.count
+                        self.scanDeviceCount = self.scanResultCount()
                     }
                     // 上屏后给 adb 2 秒宽限期，这段时间内不判掉线（避免刚上屏就误报）
                     self.dropGraceUntil = Date().addingTimeInterval(2.0)
@@ -2641,7 +2693,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
 
         var pendingHint: String? = nil
-        if ready.isEmpty {
+        // 设备栏的最终内容 = 已验证的 WiFi 候选 + 已确认的 USB 设备。
+        // 只有两者都空才是"一台都没有"，不能只看 WiFi（否则纯 USB 设备会被判成没发现）。
+        let all = scanResultDevices()
+        if all.isEmpty {
             if discovered.isEmpty {
                 // 真的一台都没有：也必须走收尾，否则 redetecting/identifying/busy
                 // 永远是 true，界面卡在"探测中"再也不动。
@@ -2657,16 +2712,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             applyAndFinish()
             return
         }
+        // 有 USB 兜底、但 WiFi 候选一个都连不上：照样提示锁屏，只是不再判成"没发现设备"
+        if ready.isEmpty, !discovered.isEmpty {
+            wakeHint = true
+            append("💡 提示：端口能扫到但连不上，手机大概锁屏了 —— 解锁后再试")
+        }
         if ready.count == 1 && !force {
             select(ready[0])
             scanPhase = "已连上 \(ready[0].addr)"
             applyAndFinish()
             return
         }
-        if ready.count > 1 {
+        // 台数按身份（SN）去重：同一台手机的 USB 与 WiFi 两条记录只算一台
+        let distinct = scanResultCount()
+        if distinct > 1 {
             userSelectedSerial = ""
             targetSerial = ""
-            pendingHint = "\(ready.count) 台在线，请点击「选用」"
+            pendingHint = "\(distinct) 台在线，请点击「选用」"
         }
         applyAndFinish()
     }
