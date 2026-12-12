@@ -255,15 +255,28 @@ final class AppModel: ObservableObject {
         return 0
     }
     var isDemo: Bool { demo }
-    /// 验证用：--fake-usb-two 在**扫描阶段**额外注入两台假 USB 手机（不去真跑 adb）。
-    /// 真实设备照常扫描、照常轮询；假设备只在扫描期存在，上屏后轮询会把它们判掉线。
-    /// 用途只有一个：验证「开场就是 2 台 USB」时 N 的逐台显示。正式使用不要带这个参数。
-    private let fakeUSB = CommandLine.arguments.contains("--fake-usb-two")
+    /// 验证用：--fake-usb-two / --fake-usb-six 在**扫描阶段**额外注入 2 / 6 台假 USB 手机
+    /// （不去真跑 adb）。真实设备照常扫描、照常轮询；假设备只在扫描期存在，上屏后轮询会把它们判掉线。
+    /// 用途只有一个：验证「开场就有好几台 USB」时 N 的逐台显示节奏。正式使用不要带这个参数。
+    private let fakeUSBCount: Int = {
+        let a = CommandLine.arguments
+        if a.contains("--fake-usb-six") { return 6 }
+        if a.contains("--fake-usb-two") { return 2 }
+        return 0
+    }()
+    private var fakeUSB: Bool { fakeUSBCount > 0 }
     /// 假 USB 设备的固定档案。序列号故意用 FAKE 开头，绝不会和真实设备撞 SN。
-    private let fakeUSBDevices: [(sn: String, brand: String, model: String, market: String, android: String)] = [
-        (sn: "FAKEUSB00000001", brand: "Google", model: "GVF6C", market: "Pixel 7", android: "14"),
-        (sn: "FAKEUSB00000002", brand: "samsung", model: "SM-S918B", market: "Galaxy S23 Ultra", android: "14")
-    ]
+    /// 档案按台数取前缀：--fake-usb-two 取前 2 条，--fake-usb-six 取全部 6 条。
+    private var fakeUSBDevices: [(sn: String, brand: String, model: String, market: String, android: String)] {
+        Array([
+            (sn: "FAKEUSB00000001", brand: "Google", model: "GVF6C", market: "Pixel 7", android: "14"),
+            (sn: "FAKEUSB00000002", brand: "samsung", model: "SM-S918B", market: "Galaxy S23 Ultra", android: "14"),
+            (sn: "FAKEUSB00000003", brand: "Xiaomi", model: "23127PN0CC", market: "Xiaomi 14", android: "14"),
+            (sn: "FAKEUSB00000004", brand: "HUAWEI", model: "ALN-AL00", market: "HUAWEI Mate 60 Pro", android: "12"),
+            (sn: "FAKEUSB00000005", brand: "OPPO", model: "PHZ110", market: "OPPO Find X7", android: "14"),
+            (sn: "FAKEUSB00000006", brand: "vivo", model: "V2309A", market: "vivo X100 Pro", android: "14")
+        ].prefix(fakeUSBCount))
+    }
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
     private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
