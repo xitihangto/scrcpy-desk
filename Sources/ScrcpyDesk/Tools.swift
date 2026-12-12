@@ -77,11 +77,4 @@ enum Paths {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.removeItem(at: base.appendingPathComponent("ScrcpyDesk", isDirectory: true))
     }
-
-    /// 删掉系统的窗口状态缓存（窗口大小/位置就存在这里）
-    static func nukeSavedState(bundleID: String) {
-        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(
-            at: base.appendingPathComponent("Saved Application State/\(bundleID).savedState", isDirectory: true))
-    }
 }

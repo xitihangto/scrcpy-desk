@@ -1953,16 +1953,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
         }
 
-        // ② 持久化与内存全部归零（含窗口大小这类系统偏好）
+        // ② 持久化与内存全部归零
         try? FileManager.default.removeItem(at: Paths.deviceFile)
         try? FileManager.default.removeItem(at: Paths.settingsFile)
         try? FileManager.default.removeItem(at: logURL)
         Paths.nukeSupportDir()
-        if let bid = Bundle.main.bundleIdentifier {
-            UserDefaults.standard.removePersistentDomain(forName: bid)
-            UserDefaults.standard.synchronize()
-            Paths.nukeSavedState(bundleID: bid)
-        }
+        // 窗口位置 / 大小**不**归零（2026-12-12 用户要求，与 Windows 端一致）：
+        // - 不删 Saved Application State：窗口位置记忆就在那里，删了下次启动会跑回默认位置；
+        // - 不清 UserDefaults：里面只有 didSetInitialWindow，清掉后下次启动会重新 center()，
+        //   表现就是"重置完界面没变多少，窗口却跳了一下"。
+        // 尺寸仍恢复默认（下面发通知），与 Windows 端「恢复初始尺寸、左上角不动」的行为一致。
         NotificationCenter.default.post(name: .scrcpyDeskResetWindow, object: nil)
 
         record = nil
