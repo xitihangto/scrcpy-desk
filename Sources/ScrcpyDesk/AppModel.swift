@@ -252,6 +252,15 @@ final class AppModel: ObservableObject {
         return 0
     }
     var isDemo: Bool { demo }
+    /// 验证用：--fake-usb-two 在**扫描阶段**额外注入两台假 USB 手机（不去真跑 adb）。
+    /// 真实设备照常扫描、照常轮询；假设备只在扫描期存在，上屏后轮询会把它们判掉线。
+    /// 用途只有一个：验证「开场就是 2 台 USB」时 N 的逐台显示。正式使用不要带这个参数。
+    private let fakeUSB = CommandLine.arguments.contains("--fake-usb-two")
+    /// 假 USB 设备的固定档案。序列号故意用 FAKE 开头，绝不会和真实设备撞 SN。
+    private let fakeUSBDevices: [(sn: String, brand: String, model: String, market: String, android: String)] = [
+        (sn: "FAKEUSB00000001", brand: "Google", model: "GVF6C", market: "Pixel 7", android: "14"),
+        (sn: "FAKEUSB00000002", brand: "samsung", model: "SM-S918B", market: "Galaxy S23 Ultra", android: "14")
+    ]
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
     private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
@@ -261,6 +270,13 @@ final class AppModel: ObservableObject {
     private var zombiePrefixes: Set<String> = []
     /// 扫描阶段最后一次显示的设备台数（识别阶段直接沿用，保证前后数字一致）
     private var scanDeviceCount = 0
+    /// 界面上**真正显示**的台数：每 0.5 秒 +1 追上 scanDeviceCount，绝不一次跳多台、绝不回退。
+    /// 真实计数照旧只增不减；显示计数只是把「已经确认了几台」这件事按看得见的节奏放出来。
+    private var scanShownCount = 0
+    private var shownTickerOn = false
+    private var shownInterval: TimeInterval = 0.5
+    /// 切到「正在识别 N 台」之后，显示计数不再改文案（那一段文案已经换成识别了）
+    private var shownTextLocked = false
     /// 本轮扫描里：第一次显示「发现 0 台」和「发现 1 台」的时刻（用于统计首个设备耗时）
     private var firstZeroAt: Date?
     private var firstOneLogged = false
@@ -1690,6 +1706,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 一次 shell 拿全：品牌 / 型号 / 安卓版本 / 序列号
     private func fetchMeta(serial: String) -> (brand: String, model: String, android: String,
                                                sn: String, market: String, isTV: Bool) {
+        // 验证用：假 USB 设备不去真跑 adb，直接返回预设档案
+        if fakeUSB, let f = fakeUSBDevices.first(where: { $0.sn == serial }) {
+            return (f.brand, f.model, f.android, f.sn, f.market, false)
+        }
         // 市场名：各品牌属性名不同，按「谁最可能是正经市场名」排序逐条试，取第一个非空
         // 小米/澎湃 OS 官方推荐 ro.product.marketname；华为系在 ro.config.marketing_name；
         // vivo / OPPO / 一加各有自己的键（参考 fastfetch 的实现）
@@ -2068,6 +2088,47 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return liveHits
     }
 
+    // MARK: 显示计数（把真实台数按看得见的节奏放出来）
+
+    /// 显示计数开始追真实计数（已经在追就不重复启动）。必须在主线程调用。
+    private func kickShownTicker() {
+        guard !shownTickerOn, scanShownCount < scanDeviceCount else { return }
+        shownTickerOn = true
+        scheduleShownStep()
+    }
+
+    /// 先等一个间隔再加 —— 开场那个 1 必须真的停在屏幕上，不能一帧就跳走
+    private func scheduleShownStep() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + shownInterval) { [weak self] in
+            guard let self, self.shownTickerOn else { return }
+            self.stepShown()
+        }
+    }
+
+    private func stepShown() {
+        guard scanShownCount < scanDeviceCount else { shownTickerOn = false; return }
+        scanShownCount += 1
+        if !shownTextLocked { scanPhase = "正在扫描，发现 \(scanShownCount) 台设备" }
+        debugLog("[N] 显示计数 → \(scanShownCount)（真实 \(scanDeviceCount)，间隔 \(shownInterval)s）")
+        if scanShownCount < scanDeviceCount { scheduleShownStep() } else { shownTickerOn = false }
+    }
+
+    /// 进入识别文案前把显示计数追平：改成 0.1 秒一拍加速追，**绝不直接跳**。
+    /// 追平后才回调，调用方再把文案切成「正在识别 N 台设备」。
+    private func catchUpShownThen(_ then: @escaping () -> Void) {
+        guard scanShownCount < scanDeviceCount else { then(); return }
+        shownInterval = 0.1
+        kickShownTicker()
+        func wait() {
+            if scanShownCount >= scanDeviceCount {
+                then()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { wait() }
+            }
+        }
+        wait()
+    }
+
     func startScan(reason: String? = nil, prefilledHits: [String]? = nil) {
         if demo {
             append("🧪 DEMO：扫描用预置的两台模拟设备代替")
@@ -2109,16 +2170,24 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         scanTotal = hosts.count
         discovered = []
         // 文案统一成「正在扫描，发现 N 台设备…」，N 跟着真实计数走
-        let usbSNs = Set(Self.adbDevices(adbBin).filter { $0.isUSB && $0.online }.map { $0.serial })
+        var usbSNs = Set(Self.adbDevices(adbBin).filter { $0.isUSB && $0.online }.map { $0.serial })
+        if fakeUSB { usbSNs.formUnion(fakeUSBDevices.map { $0.sn }) }
         // N 从**第一帧**起就是 USB 台数：USB 在扫描开始前就已全部确定，不存在"提前剧透"。
         // （以前开场显示 0、等 TCP 扫完再一次性改成 USB 数，阶段切换时 N 会一次跳好几台。）
         scanDeviceCount = usbSNs.count
         debugLog("[N] 扫描开场 N=\(usbSNs.count)（USB 台数，第一帧就是它，之后只 +1）")
+        // 显示计数：开场只显示 1（真实值 ≥1 时），之后每 0.5 秒 +1 追上真实值。
+        // 这样「开场就是 2 台 USB」时肉眼看到的是 1 → 2，而不是一上来就 2。
+        scanShownCount = scanDeviceCount >= 1 ? 1 : 0
+        shownInterval = 0.5
+        shownTextLocked = false
+        shownTickerOn = false
         firstZeroAt = Date()
         firstOneLogged = false
-        // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是 scanDeviceCount，
-        // 从 USB 数起步，命中一台已确认的新设备就 +1，不做任何文字上的分段。
-        scanPhase = "正在扫描，发现 \(scanDeviceCount) 台设备"
+        // 全程只用一个句式：「正在扫描，发现 N 台设备」。N 就是显示计数，
+        // 从 1 起步一拍一拍追上真实计数，不做任何文字上的分段。
+        scanPhase = "正在扫描，发现 \(scanShownCount) 台设备"
+        kickShownTicker()
         busy = true
         append(reason ?? "开始探测局域网 \(port) 端口")
         append("🌐 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
@@ -2133,7 +2202,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
 
-            let preList = Self.adbDevices(self.adbBin)
+            var preList = Self.adbDevices(self.adbBin)
+            if self.fakeUSB {
+                // 验证用：追加两台假 USB（只影响本轮扫描的统计与设备栏，不碰真实 adb）
+                preList += self.fakeUSBDevices.map {
+                    Device(serial: $0.sn, state: "device", model: $0.model, isUSB: true)
+                }
+            }
             self.debugLog("[扫描前] adb devices 里有 \(preList.count) 条："
                 + preList.map { $0.serial }.joined(separator: ", "))
             let scanT0 = Date()
@@ -2227,7 +2302,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.debugLog("[N] 确认新设备 \(addr) SN=\(sn) → N=\(n)")
                     self.main {
                         self.scanDeviceCount = n
-                        self.scanPhase = "正在扫描，发现 \(n) 台设备"
+                        // 只更新真实计数；显示计数由它自己一拍一拍追，文案不直接跳
+                        self.kickShownTicker()
                     }
                 }
             }
@@ -2415,11 +2491,20 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             finalizeScan(force: true)
             return
         }
-        // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
-        identifying = true
-        showFinishingText = false
-        scanPhase = "正在识别 \(scanDeviceCount) 台设备"
+        // 显示计数若还没追上真实值，先加速追平（绝不跳），再切到识别文案
+        catchUpShownThen { [weak self] in
+            guard let self else { return }
+            // 进入「正在识别 N 台设备」（假进度，固定停留 ≥1 秒）
+            self.identifying = true
+            self.showFinishingText = false
+            self.shownTextLocked = true
+            self.scanPhase = "正在识别 \(self.scanDeviceCount) 台设备"
+            self.fakeIdentifyBody(ips: ips, port: port)
+        }
+    }
 
+    /// 假识别阶段的实际工作：补齐 discovered、预填充设备栏、按 ≥1.5 秒补足停留后收尾
+    private func fakeIdentifyBody(ips: [String], port: Int) {
         let start = Date()
         adbQueue.async { [weak self] in
             guard let self else { return }
