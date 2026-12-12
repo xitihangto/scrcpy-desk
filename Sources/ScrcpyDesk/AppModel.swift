@@ -2074,19 +2074,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 let meta = self.fetchMeta(serial: d.serial)
                 let sn = meta.sn.isEmpty ? d.serial : meta.sn
                 if !sn.isEmpty {
-                    let kd = KnownDevice(serial: sn, brand: meta.brand, model: meta.model,
-                                         market: meta.market.isEmpty ? nil : meta.market,
-                                         android: meta.android, lastIP: "",
-                                         lastSeen: Self.stamp(), isTV: meta.isTV)
+                    // 显示名一律走 rememberMeta：它带「market 已含品牌就不重复拼」的去重逻辑。
+                    // 手写 [brand, market] 拼接会得到「HUAWEI HUAWEI P50」这种重复品牌名，
+                    // 而设备行标题优先读 presence.name，纯 USB 场景没有后续识别来纠正它。
+                    self.rememberMeta(meta, serial: d.serial, ip: "")
                     var st = self.presence[sn] ?? DevicePresence()
-                    st.apply(kd, displayName: [meta.brand, meta.market.isEmpty ? meta.model : meta.market]
-                        .filter { !$0.isEmpty }.joined(separator: " "))
                     st.hasUSB = true
                     st.isOnline = true
                     self.presence[sn] = st
-                    // USB 的 serial 通常就是 SN；万一读到的 SN 不一样，固化映射，
-                    // 让 deviceKey 仍归一到同一个身份（连接设备时读到的 SN，唯一合法途径）
-                    if sn != d.serial { self.serialAlias[d.serial] = sn }
                 }
                 usbDevs.append(Device(serial: d.serial, state: "device", model: meta.model, isUSB: true))
                 // 收尾的 identifyOnline 不必再读一遍（它在主线程上跑）
