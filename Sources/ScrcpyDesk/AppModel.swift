@@ -419,24 +419,59 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 轮询时判断这条 adb 记录能不能进设备栏（C 规则：非扫描时段只更新、不新增）。
+    /// 允许的三种情况：
+    ///   ① USB 设备（插拔是唯一合法的"新增"途径）
+    ///   ② 已经认识的无线地址：地址→SN 映射存在且该 SN 在总参数里，或地址本身就是总参数的 key
+    ///   ③ 该 IP 与总参数里某条记录的 lastIP 相同（掉线后又连回同一地址）
+    /// 其它一律视为"新设备"——不主动扫描就绝不让它上屏。
+    private func isKnownSerial(_ serial: String, usb: Bool) -> Bool {
+        if usb { return true }
+        if presence[serial] != nil { return true }
+        if let sn = serialAlias[serial], presence[sn] != nil { return true }
+        if serial.contains(":") {
+            let ip = String(serial.split(separator: ":").first ?? "")
+            if !ip.isEmpty, presence.values.contains(where: { $0.lastIP == ip }) { return true }
+            if let sn = serialAlias[serial], !sn.isEmpty, presence[sn] != nil { return true }
+        }
+        return false
+    }
+
     /// 掉线的无线设备自动重连：每轮 2 秒轮询都把"已知地址但现在离线"的设备挨个 connect 一次。
     /// 连上了不用在这里改状态 —— 下一轮轮询看到它在 adb 里就会自动标回在线。
     /// 纯后台、不占界面，不做节流。
     private func retryOfflineWireless() {
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
-        let targets = presence.values
-            .filter { !$0.isOnline && !$0.lastIP.isEmpty }
-            .map { "\($0.lastIP):5555" }
+        // 带上"这台设备应该是什么 SN"，连上后要核对，防止 IP 被别的设备拿走时张冠李戴
+        let targets: [(addr: String, sn: String)] = presence.compactMap { key, st in
+            guard !st.isOnline, !st.lastIP.isEmpty else { return nil }
+            let sn = !st.serial.isEmpty ? st.serial : key
+            return ("\(st.lastIP):5555", sn)
+        }
         guard !targets.isEmpty else { return }
-        for addr in targets {
-            debugLog("[自动重连] 尝试 \(addr)")
+        for t in targets {
+            let addr = t.addr
+            let expectedSN = t.sn
+            debugLog("[自动重连] 尝试 \(addr)（期望 SN \(expectedSN)）")
             adbQueue.async { [weak self] in
                 guard let self else { return }
                 let r = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
                 let out = r.output.lowercased()
-                let ok = out.contains("connected to") && !out.contains("failed")
-                self.debugLog("[自动重连] \(addr) \(ok ? "成功" : "失败")")
+                guard out.contains("connected to"), !out.contains("failed") else {
+                    self.debugLog("[自动重连] \(addr) 失败")
+                    return
+                }
+                // 连上了先核对 SN：对不上说明这个 IP 已经归别的设备，必须忽略它
+                let meta = self.fetchMeta(serial: addr)
+                let got = meta.sn
+                if !got.isEmpty, got != expectedSN {
+                    self.debugLog("[自动重连] \(addr) 的 SN 变成了 \(got)（原为 \(expectedSN)），IP 已被别的设备占用，忽略")
+                    self.serialAlias.removeValue(forKey: addr)
+                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                    return
+                }
+                self.debugLog("[自动重连] \(addr) 成功，SN 核对通过")
             }
         }
     }
@@ -495,7 +530,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.debugLog("[僵尸残留] adb 里出现非本机网段设备：\(d.serial)=\(d.state)（本机网段：\(myPrefixes.sorted().joined(separator: ","))）")
                 }
             }
-            let list = self.pruneDeadDevices(rawList)
+            // C 规则：非扫描时段设备栏绝不新增行，只有 USB 插入可以。
+            // 认不出来的新地址直接丢掉（要发现新设备请点「重新探测」）。
+            let known = rawList.filter { d in
+                let key = self.deviceKey(d)
+                let ok = self.isKnownSerial(key, usb: d.isUSB) || self.isKnownSerial(d.serial, usb: d.isUSB)
+                if !ok { self.debugLog("[轮询] 忽略未认识的新设备 \(d.serial)（非扫描时段不新增，请点重新探测）") }
+                return ok
+            }
+            let list = self.pruneDeadDevices(known)
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
             self.checkUSBWifi(list, port: self.record?.port ?? 5555)
             self.main {
