@@ -1409,6 +1409,9 @@ struct ContentView: View {
                         }
                     }
                     .padding(8)
+                    // 日志要能选中复制（2026-12-13 用户要求）：僵死提示里那行命令
+                    // 用户得整行复制到终端里执行，SwiftUI 的文字默认不可选中。
+                    .textSelection(.enabled)
                 }
                 .onChange(of: model.log.count) { count in
                     // 日志一有变化就滚到底部（下一帧再滚，保证新行已经渲染出来，

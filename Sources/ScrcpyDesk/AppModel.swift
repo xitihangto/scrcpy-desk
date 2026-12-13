@@ -234,6 +234,10 @@ final class AppModel: ObservableObject {
     /// adb server 僵死的提示已经发过了（避免每 2 秒刷一次屏）。服务恢复后重置，
     /// 下次再僵死还能再提示。
     private var serverStuckNotified = false
+    /// 上一轮轮询还没跑完（adbQueue 是串行的，定时器却每 2 秒触发一次）。
+    /// 为 true 时本轮直接放弃 —— 僵死时一个任务要 6 秒，不防堆积会把队列堵死、
+    /// 界面点不动（彩虹圈）。
+    private var isPolling = false
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -520,6 +524,10 @@ final class AppModel: ObservableObject {
     private func retryOfflineWireless() {
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
+        // ⚠️ 服务僵死中别往队列里塞重连任务（2026-12-13 实测踩坑）：
+        // 僵死时每个 connect 都要白等满超时，一台设备一个任务，队列越积越长、
+        // 界面点不动。服务都不回应了，重连必然失败，省掉。
+        guard !serverStuckNotified else { return }
         // 带上"这台设备应该是什么 SN"，连上后要核对，防止 IP 被别的设备拿走时张冠李戴
         let targets: [(addr: String, sn: String)] = presence.compactMap { key, st in
             guard !st.isOnline, !st.lastIP.isEmpty else { return nil }
@@ -601,8 +609,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 扫描 / 识别 / 补满进度 / 重新探测期间一律不轮询：
         // 这段时间设备栏必须保持空（只有探测行），presence 还在整理中，不能让它污染 devices。
         guard ready, !demo, !autoPaused, !redetecting, !scanRunning, !identifying, !progressFilling else { return }
+        // ⚠️ **防堆积**（2026-12-13 实测踩坑）：定时器每 2 秒塞一个任务，而 adbQueue 是串行的。
+        // 服务僵死时一个任务要 6 秒（探测 1 秒 + adb devices 白等 5 秒），队列会越积越长 ——
+        // 用户在界面上的任何操作都要排在这堆任务后面，表现就是**彩虹圈、点不动**。
+        // 上一轮没跑完就直接放弃本轮：宁可少查一次设备，也不能把队列堵死。
+        guard !isPolling else { return }
+        isPolling = true
         adbQueue.async { [weak self] in
             guard let self else { return }
+            defer { self.isPolling = false }
             // adb server 健康探测**放在最前面**（2026-12-13）：
             // 服务僵死时下面的 adb devices 要白等满 5 秒超时，探测放后面就得多等 5 秒。
             // 放最前面，僵死后 1~3 秒就能确诊并提示（轮询间隔 0~2 秒 + 探测 1 秒）。
@@ -619,6 +634,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.serverStuckNotified = true
                     self.main { self.append(Self.serverStuckGuide) }
                 }
+                // ⚠️ **确诊僵死就不要再跑 adb devices**：服务都不回应了，查它白等 5 秒，
+                // 还会把队列堵住（用户点不动）。设备栏保持上一轮的样子即可 —— 反正现在
+                // 读到的也是假状态。本轮直接收工。
+                return
             case .notRunning:
                 // 服务没起不算僵死（启动时本来就会起；扫描 / 重新探测流程自己会处理）
                 break
@@ -1188,26 +1207,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return text == "OKAY" ? .alive : .unresponsive
     }
 
-    /// adb server 僵死时给用户看的话（2026-12-13 用户定格式）。
+    /// adb server 僵死时给用户看的话（2026-12-13 用户亲自拟定）。
     ///
-    /// 格式铁律（用户明确）：
-    /// ① 三个惊叹号开头，先说「卡死了、要清理后台」
-    /// ② 「请用终端执行如下代码：」后面**单独一行，只能有代码**——
-    ///    不许有引号、不许有任何废话（用户要能整行复制）
-    /// ③ 另起一行教怎么开终端、怎么粘贴、包括按回车
-    /// ④ 说清楚代价
-    /// ⚠️ 代码行不要用 `adb.*server` 这类带 `*` 的写法 —— zsh 遇到匹配不到文件的
+    /// ⚠️ 代码用 `pkill -9 -f fork-server`：不含 `*` 通配符 —— zsh 遇到匹配不到文件的
     /// 通配符会直接报 no matches found 并拒绝执行，用户会卡在那一步。
-    /// `fork-server` 是 adb server 命令行里的固定片段，不含通配符，zsh/bash 都能原样通过。
+    /// `fork-server` 是 adb server 命令行里的固定片段，zsh/bash 都能原样通过。
     static let serverStuckGuide = """
-    ❗❗❗ adb 服务卡死了，连不上设备，清理一下后台就好。
-
-    请用终端执行如下代码：
-
-    pkill -9 -f fork-server
-
-    打开终端：按 ⌘ + 空格，输入「终端」，按回车。
-    粘贴代码：按 ⌘ + V，再按回车执行。
+    ❗ adb 服务卡死了，无法连接设备，需清理后台。
+    请用终端执行如下代码：  pkill -9 -f fork-server
+    方法：按 ⌘ + 空格，输入「终端」，双击那个终端app图标，打开终端
+    然后粘贴代码：按 ⌘ + V，再按回车执行。
     ⚠️ 代价：所有连着的安卓设备都会断开，别的正在用 adb 的程序也会断线。
     执行完重开本 App 就能恢复。
     """
