@@ -281,6 +281,11 @@ final class AppModel: ObservableObject {
     private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
     private var serialAlias: [String: String] = [:]
+    /// 重新探测/扫描**清空 presence 之前**留下的底：这一轮「扫到端口但读不到 SN」的地址，
+    /// 收尾时靠它恢复成离线行（与 Windows 端 prevPresence / prevAlias 同构）。
+    /// 不留这个底的话，电视这类 adb 时好时坏的设备会在设备栏里反复消失又出现。
+    private var prevPresence: [String: DevicePresence] = [:]
+    private var prevAlias: [String: String] = [:]
     /// 地址（ip:port 或 USB 序列号）→ 上次识别到的「是不是电视/盒子」。
     /// 只在内存，**不落盘**；startScan 清 presence 时不清它（与 serialAlias 同理），
     /// 这样「上次认得出、这次连不上」的设备，提示文案还能说对话。重置 App 时清空。
@@ -534,7 +539,14 @@ final class AppModel: ObservableObject {
                 // 连上了先核对 SN：对不上说明这个 IP 已经归别的设备，必须忽略它
                 let meta = self.fetchMeta(serial: addr)
                 let got = meta.sn
-                if !got.isEmpty, got != expectedSN {
+                // 读不到 SN（getprop 失败 / 属性缺失 / adb 抽风）时**不核对**：
+                // 这时既不能说「核对通过」，更不能当成「IP 换了一台设备」去删映射 + 断开
+                // —— 电视这类 adb 时好时坏的设备会被连续踢下线（Windows 端踩过这个坑）。
+                guard !got.isEmpty else {
+                    self.debugLog("[自动重连] \(addr) 连上了但读不到 SN，本轮不核对（保留原映射，不断开）")
+                    return
+                }
+                if got != expectedSN {
                     self.debugLog("[自动重连] \(addr) 的 SN 变成了 \(got)（原为 \(expectedSN)），IP 已被别的设备占用，忽略")
                     self.serialAlias.removeValue(forKey: addr)
                     _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
@@ -936,6 +948,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         redetecting = true
         devices = []
         discovered = []
+        // 清空之前先留个底（与 startScan / Windows 端 scanLAN 同构）：
+        // 识别失败的地址要靠它恢复成离线行，否则电视这类设备会反复消失 / 出现。
+        prevPresence = presence
+        prevAlias = serialAlias
         presence.removeAll()
         serialAlias.removeAll()
         announcedKeys.removeAll()
@@ -1149,11 +1165,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             rows.append(MergedDevice(key: key, wireless: nil, usb: nil,
                                      other: placeholder, isTV: st.isTV))
         }
-        for (key, st) in presence where key == st.serial {
-            appendOfflineRow(key, st)
+        // presence 是 Dictionary，遍历顺序由哈希决定（增删后可能重排）→ 离线行的顺序不由我们决定，
+        // 界面上看就是设备行会「自己换位置」。先把 key 排好序再遍历，保证同一批设备的顺序永远一致
+        // （与 Windows 端 `sort.Strings(presenceKeys)` 同构）。
+        let presenceKeys = presence.keys.sorted()
+        for key in presenceKeys where key == presence[key]?.serial {
+            if let st = presence[key] { appendOfflineRow(key, st) }
         }
-        for (key, st) in presence where key != st.serial {
-            appendOfflineRow(key, st)
+        for key in presenceKeys where key != presence[key]?.serial {
+            if let st = presence[key] { appendOfflineRow(key, st) }
         }
 
         // 第二次归并（补漏）：刚连上无线、机型缓存里还没有它的 SN 时，上面会分成两行。
@@ -1986,6 +2006,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         mdnsSerials = []
         devices = []
         presence.removeAll()     // 总状态同步清空
+        prevPresence = [:]       // 上一轮的底也归零（重置 = 从零开始，不能再恢复出旧行）
+        prevAlias = [:]
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
         pendingUnreachable = []
         pendingVerified = []
@@ -2193,6 +2215,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         progressLocked = false
         redetecting = true          // 任何扫描期间：不 prune、不显示缓存设备（与「重新探测」一致）
         devices = []                // 先清空，扫完再列
+        // 清空之前先留个底：这一轮「扫到端口但读不到 SN」的地址不能因此从设备栏消失，
+        // 否则电视这类 adb 时好时坏的设备会反复消失 / 出现（与 Windows 端 scanLAN 同构）。
+        // 只在 presence 非空时留 —— redetectAll 已经清空并留过一份，
+        // 这时再赋一次会把那份底覆盖成空表。
+        if !presence.isEmpty {
+            prevPresence = presence
+            prevAlias = serialAlias
+        }
         presence.removeAll()        // 总状态同步清空
         pendingUSBDevices = []
         pendingUnreachable = []
@@ -2363,6 +2393,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.kickShownTicker(epoch: epoch)
                 }
             }
+            // 识别失败的地址按上一轮记录恢复成离线行（与 Windows 端同构）：
+            // 不恢复的话，这一轮既不进 presence 也不进 verified，
+            // 之后轮询的 C 规则会把它当「未认识的新设备」丢掉 → 设备栏这一行直接消失。
+            self.restoreUnreachablePresence(unreachable)
             self.main { self.pendingUnreachable = unreachable }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
             //   ① 扫描进度条补满到 100%（2 秒打底，真实更久就按真实）
@@ -2384,6 +2418,49 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     }
                 }
             }
+        }
+    }
+
+    /// 把「扫到端口、但这一轮读不到 SN」的地址，按上一轮的总参数恢复成**离线记录**
+    /// （与 Windows 端 `restoreUnreachablePresence` 同构）。
+    ///
+    /// 为什么需要：`startScan` / `redetectAll` 开头会清空 presence / serialAlias（重新探测 = 从零开始）。
+    /// 设备 adb 时好时坏时（电视/盒子很常见：connect 成功但 getprop 返回空），识别阶段会把它
+    /// 判成 unreachable → 这一轮既不进 presence、也不进 verified。之后轮询的 C 规则
+    /// （`isKnownSerial`）会把它当「未认识的新设备」丢掉 → 设备栏里这一行直接消失，
+    /// 下次重新探测又可能识别成功再出现 —— 就是用户看到的「反复消失并加入的横跳」。
+    ///
+    /// 端口还开着说明设备还在网上，只是这一下没读到参数；
+    /// 按「设备栏只增不减，掉线只是状态变离线」的原则，保留离线行。
+    /// 上一轮根本没有记录的地址不动（那是真·新设备，不该凭端口就进设备栏）。
+    ///
+    /// ⛔ 只走两条合法路径，**不许用 lastIP 遍历反查 SN**（见 UI_FLOW「地址 → SN 的映射」）：
+    ///   ① prevAlias[addr] → SN → prevPresence[SN]（上一轮已固化的地址→SN 映射）
+    ///   ② prevPresence[addr]（这台设备的 presence key 本身就是地址，即一直没学到 SN）
+    private func restoreUnreachablePresence(_ unreachable: [String]) {
+        defer {
+            prevPresence = [:]
+            prevAlias = [:]
+        }
+        guard !unreachable.isEmpty, !prevPresence.isEmpty else { return }
+        for addr in unreachable {
+            var key = addr
+            var st = prevPresence[addr]
+            if let sn = prevAlias[addr], !sn.isEmpty, let p = prevPresence[sn] {
+                key = sn
+                st = p
+            }
+            guard var rec = st else { continue }   // 上一轮不认识它：不凭端口就往设备栏里塞
+            if presence[key] != nil { continue }   // 这一轮已经重新识别出来了，别覆盖
+            rec.isOnline = false
+            rec.hasUSB = false
+            rec.hasWifi = false
+            rec.probed = false
+            presence[key] = rec
+            // 地址→SN 映射一并恢复：否则下一轮轮询 deviceKey(addr) 退化成地址本身，
+            // 会给同一台设备再造一条 ip:port 的 presence 记录 → 设备栏出现两行。
+            serialAlias[addr] = key
+            debugLog("[总参数] \(addr) 本轮读不到 SN，保留上一轮的离线行 \(key)")
         }
     }
 
