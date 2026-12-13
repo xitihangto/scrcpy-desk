@@ -238,6 +238,13 @@ final class AppModel: ObservableObject {
     /// 为 true 时本轮直接放弃 —— 僵死时一个任务要 6 秒，不防堆积会把队列堵死、
     /// 界面点不动（彩虹圈）。
     private var isPolling = false
+    /// 自愈进行中（2026-12-13 用户定）。期间**拦截功能类按钮的点击，但按钮不禁用**——
+    /// 用户不操作的话界面完全无感地过去；万一点了，日志说一声即可。
+    /// 投屏参数（画质 / 码率 / 帧率）不碰 adb，照常可用。
+    private var healing = false
+    /// 自愈已尝试次数。上限 2 次：第 3 次还僵死就放弃、改出长文案，
+    /// 免得 server 起来又僵死时无限循环重启（用户 2026-12-13 定）。
+    private var healAttempts = 0
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -605,6 +612,124 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return Self.adbDevices(adbBin).filter { !Self.isNoiseSerial($0.serial) }
     }
 
+    /// 自愈期间的拦截（2026-12-13 用户定）：返回 true = 被拦下。
+    /// ⚠️ **按钮外观不变、不禁用** —— 用户不操作的话界面完全无感地过去；
+    /// 万一点了，只在日志说一声，不会撞上正在重启的 server。
+    /// 投屏参数（画质 / 码率 / 帧率）不碰 adb，不走这里，照常可用。
+    private func blockedByHealing() -> Bool {
+        guard healing else { return false }
+        append("正在恢复 adb 服务，请稍候")
+        return true
+    }
+
+    /// 确诊僵死后的分流（2026-12-13 用户定）：
+    /// - 僵死的是**别人的** server / 查不到 → 不动粗（那是越界），出六行长文案
+    /// - 僵死的是**自己的** server：
+    ///   - 投屏进行中 → **不自愈**（自愈要重启 server，会掐断投屏），出一行提示
+    ///   - 否则 → 自动治愈，最多 2 次
+    private func handleServerStuck() {
+        let owner = Self.port5037Owner()
+        let own = (owner?.path == adbBin)
+        debugLog("[健康] 5037 占用者：\(owner?.path ?? "查不到")（\(own ? "我们自己的" : "别人的")）")
+
+        // 投屏中不自愈（用户 2026-12-13 选 A：自愈会掐断投屏，用户会以为是 app 抽风）
+        if running {
+            notifyStuck(own: own, reason: "投屏中，不自愈")
+            return
+        }
+        // 别人的 server / 查不到 → 不碰，出长文案
+        guard own else {
+            notifyStuck(own: false, reason: "别人的 server，不越界")
+            return
+        }
+        // 自愈上限 2 次（防止 server 起来又僵死时无限循环重启）
+        guard healAttempts < 2 else {
+            // 试满 2 次还僵死 → 说明不是「重启一下就好」，给长文案
+            serverStuckNotified = false
+            notifyStuck(own: false, reason: "自愈已试满 2 次，放弃，改出长文案")
+            return
+        }
+
+        healAttempts += 1
+        healing = true
+        main { self.append("正在恢复 adb 服务…") }
+        let stuckPID = owner?.pid
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            self.healServer(pid: stuckPID)
+        }
+    }
+
+    /// 出僵死提示（每次僵死只出一次，服务恢复后重置）
+    private func notifyStuck(own: Bool, reason: String) {
+        guard !serverStuckNotified else { return }
+        serverStuckNotified = true
+        debugLog("[健康] 出提示（\(reason)）")
+        let text = own ? Self.serverStuckOwnGuide : Self.serverStuckGuide
+        main { self.append(text) }
+    }
+
+    /// 自动治愈自己的 server（在 adbQueue 里跑，不阻塞界面）。
+    ///
+    /// 流程：强杀自己的 server → 等端口释放 → 起新 server → 等 USB 重新枚举 → 立即重连设备。
+    /// **设备栏全程冻结**（本轮轮询已 return），所以用户看不到中间态，界面完全无感。
+    private func healServer(pid: Int32?) {
+        debugLog("[自愈] 第 \(healAttempts) 次：强杀自己的 server + 重启")
+        // ⚠️ **不能用 `pkill -f "<adb路径>.*server"`**（2026-12-13 实测）：
+        // macOS 上这个模式**匹配不到** adb server 进程（实测 pkill 跑完进程还活着），
+        // 所以 app 退出时那道 pkill 兜底其实从来没生效过。
+        // 改用 lsof 查到的进程号直接 SIGKILL —— 按「进程实际加载的可执行文件」判定，
+        // 不依赖 argv 文本，桌面清理脚本验证过有效。
+        if let pid {
+            kill(pid, SIGKILL)
+            debugLog("[自愈] 已 SIGKILL 进程 \(pid)")
+        } else {
+            debugLog("[自愈] 没拿到进程号，跳过强杀")
+        }
+
+        // ⚠️ **必须等 5037 彻底释放**（2026-12-13 实测）：
+        // SIGKILL 之后立刻 start-server 会报
+        // `protocol fault (couldn't read status): Connection reset by peer`，
+        // 端口上的残留连接还没散干净。最多等 2 秒，每 0.2 秒查一次。
+        for _ in 0..<10 {
+            if !Self.port5037Listening() { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+
+        // ⚠️ **超时必须给够**（2026-12-13 实测）：
+        // 3 秒会超时 —— 新 server 要清理残留连接、重建设备通道，实测要 5~10 秒。
+        // 期间按钮点击被 healing 拦截、设备栏冻结，用户看到的是「正在恢复 adb 服务」。
+        let r = Shell.run(adbBin, ["start-server"], timeout: 12)
+        guard r.status == 0 else {
+            debugLog("[自愈] start-server 失败（status=\(r.status)）：\(r.output.prefix(90))，放弃自愈")
+            main {
+                self.healing = false
+                // ⚠️ 必须重置再提示：之前出过的提示是「正在恢复」，
+                // 现在情况变成「自愈失败」，不能因为发过一次就静默（用户会看不到任何说明）。
+                self.serverStuckNotified = false
+                // 自愈失败说明 server 杀不掉或起不来 —— 重启 app 也未必行，
+                // 所以给六行长文案（里面那条命令更通用），而不是「请重启本 app」。
+                self.notifyStuck(own: false, reason: "自愈失败，改出长文案")
+            }
+            return
+        }
+        debugLog("[自愈] start-server 成功，等 USB 重新枚举")
+
+        // ⚠️ 等 USB 重新枚举（2026-12-13 用户要求）：server 重启后 USB 设备要时间才回来，
+        // 查早了会读到空、设备栏闪一下。这里取保守值 2 秒 —— **未在真机 USB 上实测过**，
+        // 无线设备不依赖它（下面会立刻主动重连）。有 USB 实测数据后按实测调整。
+        Thread.sleep(forTimeInterval: 2.0)
+
+        main {
+            self.healing = false
+            self.serverStuckNotified = false
+            self.append("已自动重启 adb 服务，设备恢复中")
+            // 立刻主动重连已知无线设备（复用自动重连逻辑，带 SN 核对），
+            // 不等下一轮轮询 —— 这样设备栏不会出现空窗。
+            self.retryOfflineWireless()
+        }
+    }
+
     private func pollDevices() {
         // 扫描 / 识别 / 补满进度 / 重新探测期间一律不轮询：
         // 这段时间设备栏必须保持空（只有探测行），presence 还在整理中，不能让它污染 devices。
@@ -624,19 +749,17 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 平时零感知：一次本地连接、一问一答几个字节。
             switch Self.probeServerHealth(timeout: 1.0) {
             case .alive:
-                if self.serverStuckNotified {
+                if self.serverStuckNotified || self.healAttempts > 0 {
                     self.serverStuckNotified = false
+                    self.healAttempts = 0
                     self.debugLog("[健康] adb server 已恢复响应")
                 }
             case .unresponsive:
                 self.debugLog("[健康] adb server 僵死（5037 连得上但不回应 host:version）")
-                if !self.serverStuckNotified {
-                    self.serverStuckNotified = true
-                    self.main { self.append(Self.serverStuckGuide) }
-                }
-                // ⚠️ **确诊僵死就不要再跑 adb devices**：服务都不回应了，查它白等 5 秒，
-                // 还会把队列堵住（用户点不动）。设备栏保持上一轮的样子即可 —— 反正现在
-                // 读到的也是假状态。本轮直接收工。
+                // 自愈进行中别重复触发；本轮也绝不再跑 adb devices（服务都不回应了，
+                // 白等 5 秒还会把队列堵住）—— 设备栏保持上一轮的样子。
+                guard !self.healing else { return }
+                self.handleServerStuck()
                 return
             case .notRunning:
                 // 服务没起不算僵死（启动时本来就会起；扫描 / 重新探测流程自己会处理）
@@ -978,6 +1101,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 1 号卡片的「重新探测」= 三合一总探测：
     /// 刷新 adb 设备列表（含 USB 总线探测）+ 强制扫描局域网，相当于不重启 App 的重新初始化。
     func redetectAll(isInitial: Bool = false) {
+        // 初始化时 app 还没起来，不可能处于自愈中；只拦用户点的「重新探测」
+        if !isInitial, blockedByHealing() { return }
+
         guard !demo, ready else { return }
         // 投屏期间不做重新探测：本方法会先清空 devices / presence，
         // 而后续 startScan 又被 !running 拦下 —— 会卡在"探测中却没扫描"的死状态。
@@ -1207,7 +1333,44 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return text == "OKAY" ? .alive : .unresponsive
     }
 
-    /// adb server 僵死时给用户看的话（2026-12-13 用户亲自拟定）。
+    /// 查 5037 占用者加载的是哪个可执行文件 —— 用来判断僵死的是不是**我们自己**的 server。
+    ///
+    /// 两步（都只在确诊僵死之后才跑，平时零开销）：
+    /// 1. `lsof -nP -iTCP:5037 -sTCP:LISTEN -t` 拿占用者的进程号
+    /// 2. `lsof -p <pid> -a -d txt -Fn` 拿它加载的可执行文件路径
+    ///
+    /// ⚠️ 不用 `ps` / `pgrep`：这台机器的 `/bin/ps` 是 setuid root，沙箱里执行会报
+    /// `Operation not permitted`（桌面清理脚本踩过），`lsof` 没这个问题。
+    ///
+    /// 返回 nil = 查不到（lsof 失败 / 拿不到路径）。调用方按「别人的」处理 —— 出长文案，
+    /// 因为长文案里的命令是通用的，什么情况都能解决。
+    /// 5037 还有没有进程在监听（只查端口，不查路径 —— 自愈等待循环里要连着调，
+    /// 每次都查路径太浪费）
+    static func port5037Listening() -> Bool {
+        let r = Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP:5037", "-sTCP:LISTEN", "-t"], timeout: 2)
+        return r.status == 0 && !r.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func port5037Owner() -> (pid: Int32, path: String)? {
+        let r1 = Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP:5037", "-sTCP:LISTEN", "-t"], timeout: 2)
+        guard r1.status == 0, let firstLine = r1.output.split(separator: "\n").first else { return nil }
+        let pidStr = String(firstLine).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pidStr.isEmpty, pidStr.allSatisfy(\.isNumber), let pid = Int32(pidStr) else { return nil }
+
+        let r2 = Shell.run("/usr/sbin/lsof", ["-p", pidStr, "-a", "-d", "txt", "-Fn"], timeout: 2)
+        guard r2.status == 0 else { return nil }
+        // -F 的输出每行一个字段，n 开头的是路径；可能有多条（共享库），取第一条
+        for line in r2.output.split(separator: "\n") where line.hasPrefix("n") {
+            let path = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !path.isEmpty { return (pid, path) }
+        }
+        return nil
+    }
+
+    /// 僵死的是**我们自己**的 adb server 时给用户看的一句话（2026-12-13 用户拟）。
+    /// 这种情况下用户重启 app 就能恢复（退出时 kill-server + pkill 自己那份）。
+    static let serverStuckOwnGuide = "❗ 检测到 adb server 异常，请重启本 app 以恢复正常"
+
     ///
     /// ⚠️ 代码用 `pkill -9 -f fork-server`：不含 `*` 通配符 —— zsh 遇到匹配不到文件的
     /// 通配符会直接报 no matches found 并拒绝执行，用户会卡在那一步。
@@ -1509,6 +1672,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 用户手动选用某台 adb 设备
     func choose(_ serial: String) {
+        guard !blockedByHealing() else { return }
+
         debugLog("[操作] 点「选用」→ \(serial)")
         userSelectedSerial = serial
         targetSerial = serial
@@ -2122,6 +2287,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 一键恢复成刚安装的状态：IP 记录 / 机型缓存 / 画质设置 / 日志 全部清空
     func resetAll() {
+        guard !blockedByHealing() else { return }
+
         debugLog("[操作] 点了「重置 App」")
         if demo {
             record = nil
@@ -2202,6 +2369,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 发送一个 Android 按键（input keyevent）。投屏期间安全，不触碰 adb 连接。
     func sendKey(_ code: Int, name: String) {
+        guard !blockedByHealing() else { return }
+
         guard let serial = commandSerial else {
             append("⚠️ 快捷键无可用设备（\(name)）")
             return
@@ -2216,6 +2385,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 旋转屏幕（切换竖屏/横屏）
     func toggleRotation() {
+        guard !blockedByHealing() else { return }
+
         guard let serial = commandSerial else {
             append("⚠️ 旋转无可用设备"); return
         }
@@ -3149,6 +3320,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 启动投屏
 
     func startScrcpy() {
+        guard !blockedByHealing() else { return }
+
         if demo { append("🧪 DEMO：投屏不执行（模拟设备）"); return }
         guard ready else { hint = "组件缺失，无法启动"; return }
         guard !running else { return }
@@ -3272,13 +3445,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 给 scrcpy 一点时间退出，再关 server
         Thread.sleep(forTimeInterval: 0.3)
         _ = Shell.run(adbBin, ["kill-server"], timeout: 2)
-        // 兜底：若 kill-server 没把进程干掉，强制结束 adb server 进程
-        // 只杀我们自己这个 adb 的 server 进程，避免波及 Android Studio 等其他工具
-        _ = Shell.run("/usr/bin/pkill", ["-f", adbBin + ".*server"], timeout: 1)
-        debugLog("[退出] 已关闭 adb server")
+        // 兜底：若 kill-server 没把进程干掉，强制结束 adb server 进程。
+        // 只杀我们自己这个 adb 的 server（路径相同才杀），避免波及 Android Studio 等其他工具。
+        // ⚠️ 原来这里用 `pkill -f "<adb路径>.*server"`，**macOS 上匹配不到 server 进程**
+        // （2026-12-13 实测：pkill 跑完进程还活着），这道兜底从来没生效过。
+        // 改用 lsof 查到的进程号直接 SIGKILL —— 按「进程实际加载的可执行文件」判定，不依赖 argv。
+        if let owner = Self.port5037Owner(), owner.path == adbBin {
+            kill(owner.pid, SIGKILL)
+            debugLog("[退出] kill-server 没杀干净，已强制结束 adb server 进程 \(owner.pid)")
+        } else {
+            debugLog("[退出] 已关闭 adb server")
+        }
     }
 
     func stopScrcpy() {
+        guard !blockedByHealing() else { return }
+
         debugLog("[操作] 点「停止投屏」")
         // 日志里重复刷「已请求停止投屏」就是因为以前这里不判状态，点几次记几次
         guard running else {
