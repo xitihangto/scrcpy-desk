@@ -553,6 +553,17 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
+        // 自愈期间的「全局点击拦截」（2026-12-13 用户定）：
+        // 不是按钮内部判断后 return —— 而是盖一层透明遮罩，**任何点击根本到不了按钮**，
+        // 所以不会执行任何代码、不会弹窗、不会开面板。只在日志里回一句黄三角提示。
+        // 标题栏（红绿灯）不盖，窗口本身照常可拖动/关闭。
+        .overlay {
+            if model.isHealingNow {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.noteHealingBlocked() }
+            }
+        }
         .overlay(alignment: .top) {
             // 标题栏（红绿灯那一行）统一底色，并在下方画一条分割线
             VStack(spacing: 0) {

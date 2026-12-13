@@ -629,8 +629,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 投屏参数（画质 / 码率 / 帧率）不碰 adb，不走这里，照常可用。
     private func blockedByHealing() -> Bool {
         guard healing else { return false }
-        appendForce("正在恢复 adb 服务，请稍候")
+        noteHealingBlocked()
         return true
+    }
+
+    /// 自愈进行中，界面遮罩用它判断要不要吃掉点击
+    var isHealingNow: Bool { healing }
+
+    /// 任何一次"被拦下的点击"都走这里：统一文案，黄色倒三角开头（2026-12-13 用户定）
+    func noteHealingBlocked() {
+        appendForce("⚠️ 正在恢复 adb 服务，请稍候")
     }
 
     /// 确诊僵死后的分流（2026-12-13 用户定）：
