@@ -1056,16 +1056,14 @@ struct ContentView: View {
             Color.clear
                 .frame(height: Self.rightPadBottom)
                 .overlay(alignment: .top) {
-                    // 吸底投影：内容真的溢出视口且没滚到底时才出现（与工具栏的 toolbarStuck 同理）。
+                    // 吸底边线：内容溢出视口且没滚到底时出现，滚到底（内容完全露出来）时消失。
                     // ≤3 行不滚动 → 透明度 0，观感与改动前完全一致。
-                    // 比工具栏那条**更实、更近**：用户实测照抄吸顶那组（3pt / blur 2 / 0.10 / −2）
-                    // 在底部留白上沿看着太虚、离得太远；先收到（2 / 1 / 0.16 / −1），
-                    // 再按用户要求「距离减半、再实一点」收到（2 / 1 / 0.20 / −0.5）。
+                    // ⚠️ **这里用实线，不用投影**（2026-12-13 用户定）：工具栏吸顶的投影朝下，
+                    // 意味着光从上往下打；底部再来一个朝上的投影就成了「光从下面打上来」，
+                    // 两个矛盾的光源放在同一个界面里看着总是怪。所以底部只给一条实打实的边。
                     Rectangle()
-                        .fill(Color.black.opacity(bottomStuck ? 0.20 : 0))
-                        .frame(height: 2)
-                        .blur(radius: 1)
-                        .offset(y: -0.5)
+                        .fill(Theme.hairline.opacity(bottomStuck ? 1 : 0))
+                        .frame(height: 1)
                         .allowsHitTesting(false)
                 }
         }
