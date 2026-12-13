@@ -1058,13 +1058,14 @@ struct ContentView: View {
                 .overlay(alignment: .top) {
                     // 吸底投影：内容真的溢出视口且没滚到底时才出现（与工具栏的 toolbarStuck 同理）。
                     // ≤3 行不滚动 → 透明度 0，观感与改动前完全一致。
-                    // 比工具栏那条**更实、更近**：用户实测原来那组参数（3pt / blur 2 / 0.10 / -2）
-                    // 在底部留白上沿看着太虚、离得太远。
+                    // 比工具栏那条**更实、更近**：用户实测照抄吸顶那组（3pt / blur 2 / 0.10 / −2）
+                    // 在底部留白上沿看着太虚、离得太远；先收到（2 / 1 / 0.16 / −1），
+                    // 再按用户要求「距离减半、再实一点」收到（2 / 1 / 0.20 / −0.5）。
                     Rectangle()
-                        .fill(Color.black.opacity(bottomStuck ? 0.16 : 0))
+                        .fill(Color.black.opacity(bottomStuck ? 0.20 : 0))
                         .frame(height: 2)
                         .blur(radius: 1)
-                        .offset(y: -1)
+                        .offset(y: -0.5)
                         .allowsHitTesting(false)
                 }
         }
