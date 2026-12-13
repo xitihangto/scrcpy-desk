@@ -2098,6 +2098,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 + "getprop ro.hdmi.device_type; "
                 + "getprop ro.build.characteristics"
         let r = Shell.run(adbBin, ["-s", serial, "shell", cmd], timeout: Timeout.adbProbe)
+        // ⚠️ 先判退出码：超时时 Shell.run 返回的是「命令超时（3 秒）：<adb 路径> -s <地址> shell …」
+        // 这一整句中文提示。它不含 "error:"，会被当成第一行 → 直接变成品牌名，
+        // 于是设备名显示成那句话、SN 读不到（key 退化成地址）。脏数据就是这么进来的。
+        guard r.status == 0 else { return ("", "", "", "", "", false) }
         // adb 连不上时会把 "error: closed" 这类错误写进 stdout，
         // 直接被当成 brand/model 会显示出「error: closed」这种鬼东西。整段判掉。
         let raw = r.output
