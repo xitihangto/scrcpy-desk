@@ -1010,12 +1010,15 @@ struct ContentView: View {
             // 工具栏在 ThinScroll **外面**，所以天然就吸在顶部：设备行只在滚动容器里滑，
             // 永远盖不到它头上（Windows 端是靠 sticky + 不透明底色 + z-index 才做到的）。
             toolbar
+            // 主滚动条：加粗到 4pt，并**居中在右栏内容右侧那 16pt 留白里**
+            // （内容区 .padding(.horizontal, 16)）→ 距窗口右边 6pt、距内容右边 6pt。
+            // 深浅与日志框那条传同一个值（两条必须一致）。
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
                 rightViewport = viewport
                 report("右栏", content: content, viewport: viewport)
             }, onScroll: { offset in
                 if abs(offset - rightScrollOffset) > 0.5 { rightScrollOffset = offset }
-            }) {
+            }, thumbWidth: 4, trailingInset: 6, depth: 0.34) {
                 VStack(spacing: 9) {
                     deviceGroup
                     qualityGroup
@@ -1374,7 +1377,9 @@ struct ContentView: View {
     private var logGroup: some View {
         SettingGroup(title: "运行日志", fill: true, crisp: true) {
             ScrollViewReader { proxy in
-                ThinScroll {
+                // 日志框滚动条：加粗到 6pt、往左移 1pt（2 → 3）。
+                // 深浅与右栏主滚动条传同一个值 —— 两条必须一致，否则一条实一条虚。
+                ThinScroll(thumbWidth: 6, trailingInset: 3, depth: 0.34) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
                             Text(line)
