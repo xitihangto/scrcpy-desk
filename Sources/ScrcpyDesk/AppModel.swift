@@ -252,6 +252,10 @@ final class AppModel: ObservableObject {
     /// ⚠️ 用**时间戳**而不是布尔值 —— 万一恢复流程卡住，静默也会自己到期，
     /// 不会永久闭嘴。被静默的行仍进 debug.log，排查不受影响。
     private var logMuteUntil: Date?
+    /// 自愈成功后的重连宽限：这段时间轮询直接跳过，设备栏保持自愈前那一帧（仍显示在线）。
+    /// 不加的话会出现「自愈成功后瞬间两台全离线」——新 server 刚起、无线连接还没重建，
+    /// 轮询读到空列表就把设备全标离线，1~2 秒后才连回来（闪一下）。
+    private var healGraceUntil = Date.distantPast
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -664,9 +668,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         logMuteUntil = Date().addingTimeInterval(40)
         main { self.appendForce("检测到 adb server 异常，开始重启服务并尝试恢复…") }
         let stuckPID = owner?.pid
+        // 抓一份"已知无线设备"快照（主线程读，避免后台读 @Published）
+        let known: [(addr: String, sn: String)] = presence.compactMap { key, st in
+            guard !st.lastIP.isEmpty else { return nil }
+            let sn = !st.serial.isEmpty ? st.serial : key
+            return ("\(st.lastIP):5555", sn)
+        }
         adbQueue.async { [weak self] in
             guard let self else { return }
-            self.healServer(pid: stuckPID)
+            self.healServer(pid: stuckPID, known: known)
         }
     }
 
@@ -683,7 +693,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///
     /// 流程：强杀自己的 server → 等端口释放 → 起新 server → 等 USB 重新枚举 → 立即重连设备。
     /// **设备栏全程冻结**（本轮轮询已 return），所以用户看不到中间态，界面完全无感。
-    private func healServer(pid: Int32?) {
+    private func healServer(pid: Int32?, known: [(addr: String, sn: String)]) {
         debugLog("[自愈] 第 \(healAttempts) 次：强杀自己的 server + 重启")
         // ⚠️ **不能用 `pkill -f "<adb路径>.*server"`**（2026-12-13 实测）：
         // macOS 上这个模式**匹配不到** adb server 进程（实测 pkill 跑完进程还活着），
@@ -731,9 +741,20 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 无线设备不依赖它（下面会立刻主动重连）。有 USB 实测数据后按实测调整。
         Thread.sleep(forTimeInterval: 2.0)
 
+        // ⚠️ 关键：**先把设备连回来，再解除 healing**。
+        // 否则解除的那几秒里轮询读到空列表，会把两台都标成离线（实测闪 2~7 秒）。
+        for k in known {
+            _ = Shell.run(adbBin, ["connect", k.addr], timeout: 3)
+        }
+        for _ in 0..<10 {   // 最多等 5 秒，看到设备回来就立刻继续
+            if !Self.adbDevices(adbBin).isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+
         main {
             self.healing = false
             self.serverStuckNotified = false
+            self.healGraceUntil = Date().addingTimeInterval(2)
             self.appendForce("adb server 成功重启，已恢复")
             // 静默再延 15 秒：盖住随后的重连与下一轮轮询（它们会重复报
             // 「检测到 WiFi / 检测到 USB / 有线兜底」，用户看着像出问题了）
@@ -748,6 +769,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 扫描 / 识别 / 补满进度 / 重新探测期间一律不轮询：
         // 这段时间设备栏必须保持空（只有探测行），presence 还在整理中，不能让它污染 devices。
         guard ready, !demo, !autoPaused, !redetecting, !scanRunning, !identifying, !progressFilling else { return }
+        // 自愈成功后 3 秒内不轮询：等无线连接重建完，避免设备栏闪「全离线」
+        if Date() < healGraceUntil { return }
         // ⚠️ **防堆积**（2026-12-13 实测踩坑）：定时器每 2 秒塞一个任务，而 adbQueue 是串行的。
         // 服务僵死时一个任务要 6 秒（探测 1 秒 + adb devices 白等 5 秒），队列会越积越长 ——
         // 用户在界面上的任何操作都要排在这堆任务后面，表现就是**彩虹圈、点不动**。
@@ -801,6 +824,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 let ok = self.isKnownSerial(key, usb: d.isUSB) || self.isKnownSerial(d.serial, usb: d.isUSB)
                 if !ok { self.debugLog("[轮询] 忽略未认识的新设备 \(d.serial)（非扫描时段不新增，请点重新探测）") }
                 return ok
+            }
+            // ⚠️ 在途轮询也要让路：自愈成功那一刻，可能刚好有一个轮询已经发出去了，
+            // 它拿到的还是「新 server 刚起、无线还没连回」的空列表；不拦就会把设备全标离线，
+            // 界面上表现为「自愈成功后闪一下两台全离线」。出现宽限/自愈中就整轮丢弃。
+            if self.healing || Date() < self.healGraceUntil {
+                self.debugLog("[轮询] 自愈宽限内，丢弃本轮结果（不写设备栏）")
+                return
             }
             let list = self.pruneDeadDevices(known)
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
