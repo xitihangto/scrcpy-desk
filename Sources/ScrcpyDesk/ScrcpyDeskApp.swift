@@ -99,21 +99,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 探测结束后按设备/局域网分组的行数调整窗口高度（两分组叠加）。
+    /// 探测结束后按设备行数调整窗口高度。
+    ///
+    /// ≤3 行：与原来完全一样 —— 回到默认高度（用户自己拉过尺寸也会被拉回来）。
+    /// ≥4 行：**窗口外框永远不变**（照搬 Windows 端），右栏改为内部滚动、
+    ///        日志框固定成「2 台时」的高度。详见 ContentView 的 fixedLogHeight。
+    ///
+    /// ⛔ 别再按行数增高窗口：时机一错位（数字逐拍、识别还在跑）窗口就停在错误高度，
+    ///    投屏按钮和日志框会被挤出可视区 —— 这正是 Windows 端踩过的坑。
     func fitWindowToRows(_ model: AppModel) {
+        guard model.mergedDevices.count <= 3 else { return }
         guard let win = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
-        let rowH: CGFloat = 36
-        // 基准 = 初始窗口内容高度（与初始 636 一致，否则探测后会被撑高）
+        // 基准 = 初始窗口内容高度
         let base: CGFloat = 638
-        // 前 3 行在默认高度内；≥4 行起才增高（4 行 = 默认 + 1 行）
-        let extraRows = max(0, model.mergedDevices.count - 3)
-        let target = base + CGFloat(extraRows) * rowH
         let w = win.contentView?.bounds.width ?? 1010
         // 高度变化用动画平滑过渡（easeOut）
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.5
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            win.animator().setContentSize(NSSize(width: w, height: target))
+            win.animator().setContentSize(NSSize(width: w, height: base))
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

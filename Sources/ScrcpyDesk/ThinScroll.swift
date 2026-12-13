@@ -5,6 +5,8 @@ import SwiftUI
 struct ThinScroll<Content: View>: View {
     var fillViewport = false
     var onLayout: ((_ viewport: CGFloat, _ content: CGFloat) -> Void)? = nil
+    /// 滚动位置变化时回调（默认 nil = 不关心）。右栏用它判断「工具栏被顶住了没有」。
+    var onScroll: ((_ offset: CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -34,6 +36,9 @@ struct ThinScroll<Content: View>: View {
                 viewport = new.viewport
                 if heightChanged {
                     onLayout?(new.viewport, new.content)
+                }
+                if offsetChanged {
+                    onScroll?(new.offset)
                 }
                 if heightChanged || offsetChanged {
                     logScroll(new)   // 仅 --measure 时落盘

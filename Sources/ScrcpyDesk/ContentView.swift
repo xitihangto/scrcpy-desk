@@ -505,6 +505,36 @@ struct ContentView: View {
     @State private var showShortcuts = false
     @State private var brandIconHovering = false
 
+    // MARK: 右栏 ≥4 行布局（照搬 Windows 端 applyRightLayout）
+    //
+    // 两条基准，别混（与 Windows 端同名同义）：
+    //   scrollRows  —— 到第几行才开始内部滚动。1~3 台是常规用法，日志框弹性撑满；
+    //                  4 台起是「极客玩法」，窗口外框不动、右栏内部滚动。
+    //   logBaseRows —— ≥4 行时日志框固定成「第几台时的高度」。定为 2 = 用户实测拍板
+    //                  （2 台时的日志框高度最舒服；1 台略偏高、3 台略偏低）。
+    //
+    // ⛔ 三条已经踩过的坑，别再犯：
+    //   ① ≤3 行必须一个像素都不变 —— 所有新逻辑都挂在 `count > scrollRows` 后面。
+    //   ② 行高不许写死。Windows 端 .row 是固定 50px，mac 的行是自然撑开的
+    //      （有没有副标题、有没有「选用」按钮都会变），必须现场量。
+    //   ③ 日志框顶部要量在**滚动内容的坐标系**里（.named("rightContent")），
+    //      不能量视口相对位置 —— 右栏一滚就变小，下一帧日志框就会越滚越高。
+    private static let scrollRows = 3
+    private static let logBaseRows = 2
+    /// 右栏内容底部留白（与下面 .padding(.bottom, ...) 是同一个数，别各写各的）
+    private static let rightPadBottom: CGFloat = 15
+    /// 行高还没量到时的兜底（只用于「某一行还没量完」的那一帧）。实测自然行高约 40pt。
+    private static let rowHeightGuess: CGFloat = 40
+
+    /// 右栏滚动视口高度（ThinScroll 量出来的）
+    @State private var rightViewport: CGFloat = 0
+    /// 日志框顶部在右栏**滚动内容**里的偏移（与滚动量无关）
+    @State private var logTop: CGFloat = 0
+    /// 每条设备行的实际高度（下标 → 高度）。mac 行高不固定，只能现场量。
+    @State private var rowHeights: [Int: CGFloat] = [:]
+    /// 右栏当前滚动量（只用来决定工具栏要不要投影）
+    @State private var rightScrollOffset: CGFloat = 0
+
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
     private let rates = AppModel.bitrateOptions       // 投屏 20M 足够，再高没意义
@@ -977,21 +1007,72 @@ struct ContentView: View {
 
     private var main: some View {
         VStack(spacing: 0) {
+            // 工具栏在 ThinScroll **外面**，所以天然就吸在顶部：设备行只在滚动容器里滑，
+            // 永远盖不到它头上（Windows 端是靠 sticky + 不透明底色 + z-index 才做到的）。
             toolbar
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
+                rightViewport = viewport
                 report("右栏", content: content, viewport: viewport)
+            }, onScroll: { offset in
+                if abs(offset - rightScrollOffset) > 0.5 { rightScrollOffset = offset }
             }) {
                 VStack(spacing: 9) {
                     deviceGroup
                     qualityGroup
                     runGroup
-                    logGroup.frame(minHeight: 138, maxHeight: .infinity)
+                    logGroup
+                        // ≤3 行：minHeight 138 + 弹性撑满，与改动前逐像素一致。
+                        // ≥4 行：min = max = 固定高度（照搬 Windows 端的 applyRightLayout）。
+                        // 用同一个 .frame(minHeight:maxHeight:) 表达两种状态，避免 if/else
+                        // 换视图身份 —— 那会给「设备栏与卡片同一帧出现」添一帧抖动。
+                        .frame(minHeight: fixedLogHeight ?? 138,
+                               maxHeight: fixedLogHeight ?? .infinity)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.frame(in: .named("rightContent")).minY
+                        } action: { newTop in
+                            if abs(newTop - logTop) > 0.5 { logTop = newTop }
+                        }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 15)
+                .padding(.bottom, Self.rightPadBottom)
+                // 量日志框顶部用的坐标系：挂在内容上（不是视口上），所以滚动不影响读数。
+                .coordinateSpace(name: "rightContent")
             }
         }
+    }
+
+    /// ≥4 行时日志框的固定高度；≤3 行返回 nil（走原来的弹性布局，一个像素都不动）。
+    ///
+    /// 做法与 Windows 端一致：把「日志框顶部位置」按多出来的行归一到 logBaseRows 台时，
+    /// 再用视口高度减掉它 —— 得到的就是「只有 2 台设备时日志框实际能有多高」。
+    private var fixedLogHeight: CGFloat? {
+        let n = model.mergedDevices.count
+        guard n > Self.scrollRows else { return nil }
+        guard rightViewport > 0, logTop > 0 else { return nil }
+        // 多出来的行（从第 logBaseRows+1 行起）一共占多高：每行实际高度 + 1pt 分隔线。
+        // 还没量到的行用已量到的平均值兜底，避免「某一帧少算几行」导致日志框跳一下。
+        let known = (0..<n).compactMap { rowHeights[$0] }
+        let fallback = known.isEmpty
+            ? Self.rowHeightGuess
+            : known.reduce(0, +) / CGFloat(known.count)
+        var extra: CGFloat = 0
+        for i in Self.logBaseRows..<n {
+            extra += (rowHeights[i] ?? fallback) + 1
+        }
+        let aboveBase = logTop - extra
+        return max(0, (rightViewport - Self.rightPadBottom - aboveBase).rounded())
+    }
+
+    /// 工具栏「被顶住了」—— 只在 ≥4 行且右栏真的滚起来时成立（与 Windows 端 .stuck 同义）。
+    /// ≤3 行右栏不滚动，永远为 false，投影不会出现。
+    private var toolbarStuck: Bool {
+        model.mergedDevices.count > Self.scrollRows && rightScrollOffset > 0.5
+    }
+
+    private func setRowHeight(_ idx: Int, _ h: CGFloat) {
+        if let old = rowHeights[idx], abs(old - h) < 0.5 { return }
+        rowHeights[idx] = h
     }
 
     private var toolbar: some View {
@@ -1007,6 +1088,16 @@ struct ContentView: View {
         .frame(height: 44)
         .padding(.horizontal, 16)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
+        // 吸顶投影：只在真的滚起来时出现（对应 Windows 端 .toolbar.stuck 的 box-shadow）。
+        // 不滚的时候透明度是 0，≤3 行观感与改动前完全一致。
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.black.opacity(toolbarStuck ? 0.10 : 0))
+                .frame(height: 3)
+                .blur(radius: 2)
+                .offset(y: 2)
+                .allowsHitTesting(false)
+        }
     }
 
     private var deviceGroup: some View {
@@ -1037,6 +1128,11 @@ struct ContentView: View {
                 ForEach(Array(model.mergedDevices.enumerated()), id: \.element.id) { idx, m in
                     if idx > 0 { RowDivider() }
                     mergedRow(m)
+                        // 现场量每行的实际高度（mac 行高是自然撑开的，不能像 Windows 那样写死 50）。
+                        // 只读几何，不改布局。
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                            setRowHeight(idx, h)
+                        }
                 }
             }
         }
