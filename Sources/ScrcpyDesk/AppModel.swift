@@ -593,6 +593,31 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             || s == "adb" || s.hasPrefix("adb:") || s.hasPrefix("adb.exe")   // adb 自身留下的伪条目
     }
 
+    /// 让新列表沿用当前设备栏的行序（已存在的按原位置，新设备追加到末尾）。
+    /// 设备栏行序完全由 `devices` 数组顺序决定，而不同来源的顺序不一样：
+    ///   扫描/识别 → 按 IP 扫到的顺序；轮询 → `adb devices` 的顺序。
+    /// 不统一就会"上屏第一帧一个顺序，2 秒后互换，之后才稳定"。
+    private func keepRowOrder(_ list: [Device]) -> [Device] {
+        guard !devices.isEmpty else { return list }
+        let oldIndex = Dictionary(devices.enumerated().map { ($0.element.serial, $0.offset) },
+                                  uniquingKeysWith: { a, _ in a })
+        // 同一 key（SN）归一后再比：ip:port 与 SN 两种写法要认成同一台
+        let oldKeyIndex = Dictionary(devices.enumerated().map { (deviceKey($0.element), $0.offset) },
+                                     uniquingKeysWith: { a, _ in a })
+        func rank(_ d: Device) -> Int {
+            if let i = oldIndex[d.serial] { return i }
+            if let i = oldKeyIndex[deviceKey(d)] { return i }
+            return Int.max
+        }
+        return list.enumerated()
+            .sorted { a, b in
+                let ra = rank(a.element), rb = rank(b.element)
+                if ra != rb { return ra < rb }
+                return a.offset < b.offset
+            }
+            .map { $0.element }
+    }
+
     private func pruneDeadDevices(_ list: [Device]) -> [Device] {
         // 先丢掉模拟器 / 回环 / QEMU 用户态这类"不是手机"的条目
         let list = list.filter { !Self.isNoiseSerial($0.serial) }
@@ -845,7 +870,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             self.checkUSBWifi(list, port: self.record?.port ?? 5555)
             self.main {
                 let after = list.map { "\($0.serial):\($0.state)" }
-                self.devices = list
+                self.devices = self.keepRowOrder(list)
                 self.identifyOnline(list)
                 if self.running && after.isEmpty {
                     self.append("⚠️ 投屏中 adb 设备列表变空（USB 也掉了）—— 此时不是 app 主动断开")
@@ -3195,7 +3220,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     let list = self.scanResultDevices()
                     if !list.isEmpty {
                         let pruned = self.pruneDeadDevices(list)
-                        self.devices = pruned
+                        // ⚠️ 行序对齐 `adb devices` 的顺序：设备栏的行序完全由 `devices` 数组顺序决定，
+                        // 而扫描/识别出来的顺序是"按 IP 扫到的顺序"。上屏第一帧用扫描序，
+                        // 2 秒后轮询用 adb 序 → 用户会看到"两行突然互换，之后稳定"。
+                        // 这里先按 adb 序重排一次，保证第一帧就和后续轮询一致。
+                        let adbOrder = Self.adbDevices(self.adbBin).map { $0.serial }
+                        var ordered: [Device] = []
+                        for s in adbOrder {
+                            if let d = pruned.first(where: { $0.serial == s }) { ordered.append(d) }
+                        }
+                        for d in pruned where !ordered.contains(where: { $0.serial == d.serial }) {
+                            ordered.append(d)
+                        }
+                        self.devices = ordered
                         self.identifyOnline(pruned)
                         self.scanDeviceCount = self.scanResultCount()
                     }
