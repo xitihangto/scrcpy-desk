@@ -1012,17 +1012,17 @@ struct ContentView: View {
             toolbar
             // 主滚动条：加粗到 4pt，并**居中在右栏内容右侧那 16pt 留白里**
             // （内容区 .padding(.horizontal, 16)）→ 距窗口右边 6pt、距内容右边 6pt。
-            // 深浅与日志框那条传同一个值（两条必须一致）。
+            // depth 0.40 > 日志框的 0.34：用户实测「宽的那条肉眼看着浅一点」，
+            // 同等不透明度下面积大 + 抗锯齿占比小会显得淡，所以宽的这条单独加深补回来。
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
                 rightViewport = viewport
                 report("右栏", content: content, viewport: viewport)
             }, onScroll: { offset in
                 if abs(offset - rightScrollOffset) > 0.5 { rightScrollOffset = offset }
-            }, thumbWidth: 4, trailingInset: 6, depth: 0.34) {
+            }, thumbWidth: 4, trailingInset: 6, depth: 0.40) {
                 VStack(spacing: 9) {
                     deviceGroup
                     qualityGroup
-                    runGroup
                     logGroup
                         // ≤3 行：minHeight 138 + 弹性撑满，与改动前逐像素一致。
                         // ≥4 行：min = max = 固定高度（照搬 Windows 端的 applyRightLayout）。
@@ -1038,10 +1038,18 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
+                // 底部留白：滚到底时日志框的**底边框完整露在容器里**，
+                // 下面才是吸底栏 —— 两者是布局兄弟、不重叠，所以吸底栏不可能压到边框。
                 .padding(.bottom, Self.rightPadBottom)
                 // 量日志框顶部用的坐标系：挂在内容上（不是视口上），所以滚动不影响读数。
                 .coordinateSpace(name: "rightContent")
             }
+            // 「启动投屏」吸底：同样放在 ThinScroll **外面**，与工具栏吸顶同理 ——
+            // 滚动内容只会在它上方滑走，永远压不到按钮上。
+            // ⛔ 不要改成 overlay 浮层：浮层会盖住日志框底部，与「不遮挡日志框底边框」的要求冲突。
+            runGroup
+                .padding(.horizontal, 16)
+                .padding(.bottom, Self.rightPadBottom)
         }
     }
 
@@ -1378,7 +1386,7 @@ struct ContentView: View {
         SettingGroup(title: "运行日志", fill: true, crisp: true) {
             ScrollViewReader { proxy in
                 // 日志框滚动条：往左移 1pt（2 → 3），宽度 6pt 试过后按用户要求改回 3pt。
-                // 深浅与右栏主滚动条传同一个值 —— 两条必须一致，否则一条实一条虚。
+                // depth 0.34 保持 —— 它比右栏主滚动条窄，0.34 肉眼已经和 0.40 的那条一样实。
                 ThinScroll(thumbWidth: 3, trailingInset: 3, depth: 0.34) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
