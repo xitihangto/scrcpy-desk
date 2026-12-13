@@ -391,31 +391,36 @@ mac 三处滚动条（左栏 / 右栏 / 日志框）**共用 `ThinScroll` 一个
 
 ---
 
-## 五·补三、「启动投屏」吸底（2026-12-13 用户要求，仅 mac）
+## 五·补三、右栏底部留白吸底（2026-12-13 用户要求，仅 mac）
 
-`runGroup` 从滚动内容里**挪到 `ThinScroll` 外面**，与 `toolbar` 吸顶同理：
+**不是按钮吸底** —— 「启动投屏」仍在画质和日志框之间，位置没动。
+吸底的是**右栏底部那块 15pt 留白**：从「滚动内容里的 `.padding(.bottom)`」
+**挪到滚动容器外面**做成固定块，与 `toolbar` 吸顶同理：
 
 ```
 VStack(spacing: 0) {
     toolbar                    ← 吸顶（布局兄弟，天然成立）
-    ThinScroll { deviceGroup; qualityGroup; logGroup }   ← 只有这三组在滚
-    runGroup                   ← 吸底（布局兄弟，天然成立）
-        .padding(.horizontal, 16)
-        .padding(.bottom, rightPadBottom)
+    ThinScroll { deviceGroup; qualityGroup; runGroup; logGroup }   ← 只有这四组在滚
+    Color.clear.frame(height: rightPadBottom)   ← 底部吸底留白，15pt
+        .overlay(alignment: .top) { 投影 }       ← 内容溢出视口才出现
 }
 ```
 
-- **不遮挡日志框底边框是天然成立的**：吸底栏和滚动容器是**布局兄弟、不重叠**，
-  内容滚到底时日志框底边框完整露在容器里，下面才是按钮。
-  ⛔ **不要改成 `overlay` 浮层** —— 浮层会盖住日志框底部，与用户的要求直接冲突。
-- 内容底部 `.padding(.bottom, rightPadBottom = 15)` 保留，吸底栏自己也留 15pt 到窗口底，
-  所以「日志框底边框 → 按钮」和「按钮 → 窗口底」都是 15pt。
-- **1~3 台同样吸底**（用户明确选「1~3 台也吸底」）：按钮位置全场景一致，不存在
-  跨 3/4 分水岭时按钮跳位置。代价是 1~3 台的画面变了 —— 按钮下移、日志框相应矮一截。
-- `fixedLogHeight` 公式**一个字都不用改**：它是纯实测推导（`rightViewport` / `logTop` 现场量），
-  `runGroup` 挪走后视口和日志框顶部同步变小，「2 台时能有多高」的语义自动跟着自洽。
-- 实测（demo 模式，不走真实扫描、不碰 adb）：3 台按钮吸底、日志框底边框完整；
-  5 台窗口外框不变、右栏内部滚动、按钮仍在底部。
+- **日志框下探不到 app 底边**：滚动内容被容器裁掉，永远画不进这块 15pt 里 ——
+  ≥4 行滚到底时，日志框底边框停在 app 底边**上方 15pt**，肉眼看不见贴边。
+- **≤3 行逐像素不变**（数学等价，不是「看起来差不多」）：
+  - 改动前：视口 = V，内容底部 padding 15 → 日志框可用高度 = `V − 15 − aboveBase`
+  - 改动后：视口 = `V − 15`（吸底块占了），内容底部 padding 0 → 日志框可用高度 = `(V − 15) − aboveBase`
+  - 两者相等；滚动距离 `内容 − 视口` 同样不变（两边各减 15）。
+- ⛔ **内容里的 `.padding(.bottom)` 必须保持 0**，别把 15 挪回去 —— 挪回去就等于
+  底部留白有两份，≤3 行会凭空多出 15pt。
+- `fixedLogHeight` 相应**不减 `rightPadBottom`**（视口本身已经不含它了）。
+- **投影方向朝上**（`overlay(alignment: .top)` + `offset(y: -2)`），
+  与工具栏吸顶投影（朝下）对称。
+- `bottomStuck` 与 `toolbarStuck` 判断条件**不同**，别抄：
+  - `toolbarStuck` = 行数 > 3 **且** `scrollOffset > 0.5`（内容真的滚到工具栏下面了）
+  - `bottomStuck` = `rightContent > rightViewport + 1`（**只要需要滚动**就成立 ——
+    内容本来就已经伸到吸底块下面去了，与滚没滚无关）
 - ⛔ Windows 端**未同步**（用户明确这次只做 mac）。
 
 ---

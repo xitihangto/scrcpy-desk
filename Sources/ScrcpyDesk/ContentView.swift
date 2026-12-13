@@ -521,13 +521,16 @@ struct ContentView: View {
     //      不能量视口相对位置 —— 右栏一滚就变小，下一帧日志框就会越滚越高。
     private static let scrollRows = 3
     private static let logBaseRows = 2
-    /// 右栏内容底部留白（与下面 .padding(.bottom, ...) 是同一个数，别各写各的）
+    /// 右栏内容底部留白。⚠️ 已经从「滚动内容里的 .padding」挪成「滚动容器**外面**的吸底块」，
+    /// 内容里的 .padding(.bottom) 现在必须是 0 —— 两处相加仍是 15pt，≤3 行逐像素不变。
     private static let rightPadBottom: CGFloat = 15
     /// 行高还没量到时的兜底（只用于「某一行还没量完」的那一帧）。实测自然行高约 40pt。
     private static let rowHeightGuess: CGFloat = 40
 
     /// 右栏滚动视口高度（ThinScroll 量出来的）
     @State private var rightViewport: CGFloat = 0
+    /// 右栏滚动内容高度（ThinScroll 量出来的）。只用来判断「内容有没有溢出视口」。
+    @State private var rightContent: CGFloat = 0
     /// 日志框顶部在右栏**滚动内容**里的偏移（与滚动量无关）
     @State private var logTop: CGFloat = 0
     /// 每条设备行的实际高度（下标 → 高度）。mac 行高不固定，只能现场量。
@@ -1016,6 +1019,7 @@ struct ContentView: View {
             // 同等不透明度下面积大 + 抗锯齿占比小会显得淡，所以宽的这条单独加深补回来。
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
                 rightViewport = viewport
+                rightContent = content
                 report("右栏", content: content, viewport: viewport)
             }, onScroll: { offset in
                 if abs(offset - rightScrollOffset) > 0.5 { rightScrollOffset = offset }
@@ -1023,6 +1027,7 @@ struct ContentView: View {
                 VStack(spacing: 9) {
                     deviceGroup
                     qualityGroup
+                    runGroup
                     logGroup
                         // ≤3 行：minHeight 138 + 弹性撑满，与改动前逐像素一致。
                         // ≥4 行：min = max = 固定高度（照搬 Windows 端的 applyRightLayout）。
@@ -1038,18 +1043,28 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                // 底部留白：滚到底时日志框的**底边框完整露在容器里**，
-                // 下面才是吸底栏 —— 两者是布局兄弟、不重叠，所以吸底栏不可能压到边框。
-                .padding(.bottom, Self.rightPadBottom)
+                // ⚠️ 底部留白已挪到滚动容器**外面**做成吸底块（见 main 末尾），
+                // 这里必须是 0 —— 挪出来是为了让滚动内容永远够不到 app 底边。
+                // 两处相加仍是 15pt，所以 ≤3 行与改动前逐像素一致。
                 // 量日志框顶部用的坐标系：挂在内容上（不是视口上），所以滚动不影响读数。
                 .coordinateSpace(name: "rightContent")
             }
-            // 「启动投屏」吸底：同样放在 ThinScroll **外面**，与工具栏吸顶同理 ——
-            // 滚动内容只会在它上方滑走，永远压不到按钮上。
-            // ⛔ 不要改成 overlay 浮层：浮层会盖住日志框底部，与「不遮挡日志框底边框」的要求冲突。
-            runGroup
-                .padding(.horizontal, 16)
-                .padding(.bottom, Self.rightPadBottom)
+            // 底部吸底留白：把原来内容里的 .padding(.bottom, 15) 挪到滚动容器外面固定住。
+            // 与工具栏吸顶同理（布局兄弟、不重叠）：滚动内容被容器裁掉，
+            // 永远画不到这块里 → ≥4 行滚到底时日志框底边框也停在 app 底边上方 15pt。
+            // ≤3 行时内容刚好等于视口，这块 15pt 与原来内容里的 padding 视觉完全等价。
+            Color.clear
+                .frame(height: Self.rightPadBottom)
+                .overlay(alignment: .top) {
+                    // 吸底投影：内容真的溢出视口时才出现（与工具栏的 toolbarStuck 同理）。
+                    // ≤3 行不滚动 → 透明度 0，观感与改动前完全一致。
+                    Rectangle()
+                        .fill(Color.black.opacity(bottomStuck ? 0.10 : 0))
+                        .frame(height: 3)
+                        .blur(radius: 2)
+                        .offset(y: -2)
+                        .allowsHitTesting(false)
+                }
         }
     }
 
@@ -1072,13 +1087,24 @@ struct ContentView: View {
             extra += (rowHeights[i] ?? fallback) + 1
         }
         let aboveBase = logTop - extra
-        return max(0, (rightViewport - Self.rightPadBottom - aboveBase).rounded())
+        // ⚠️ 这里**不减 rightPadBottom**：那块 15pt 已经挪到滚动容器外面做成吸底块，
+        // rightViewport 本身就不含它了（视口 = 右栏总高 − 15），内容里的 padding 也是 0。
+        // 改动前是「视口 − 15 − aboveBase」，现在是「(视口 − 15) − aboveBase」—— 数值等价，
+        // 所以 ≥4 行日志框的高度与改动前逐像素一致，滚动距离也不变。
+        return max(0, (rightViewport - aboveBase).rounded())
     }
 
     /// 工具栏「被顶住了」—— 只在 ≥4 行且右栏真的滚起来时成立（与 Windows 端 .stuck 同义）。
     /// ≤3 行右栏不滚动，永远为 false，投影不会出现。
     private var toolbarStuck: Bool {
         model.mergedDevices.count > Self.scrollRows && rightScrollOffset > 0.5
+    }
+
+    /// 底部吸底块「被顶到了」—— 内容溢出视口就成立（此时日志框底部必然压在吸底块上沿）。
+    /// 与 toolbarStuck 不同：不看滚动量，只要**需要滚动**就出投影 —— 因为内容本来就已经
+    /// 伸到吸底块下面去了；≤3 行内容高度 == 视口，永远 false。
+    private var bottomStuck: Bool {
+        rightContent > rightViewport + 1
     }
 
     private func setRowHeight(_ idx: Int, _ h: CGFloat) {
