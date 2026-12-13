@@ -1377,9 +1377,9 @@ struct ContentView: View {
     private var logGroup: some View {
         SettingGroup(title: "运行日志", fill: true, crisp: true) {
             ScrollViewReader { proxy in
-                // 日志框滚动条：加粗到 6pt、往左移 1pt（2 → 3）。
+                // 日志框滚动条：往左移 1pt（2 → 3），宽度 6pt 试过后按用户要求改回 3pt。
                 // 深浅与右栏主滚动条传同一个值 —— 两条必须一致，否则一条实一条虚。
-                ThinScroll(thumbWidth: 6, trailingInset: 3, depth: 0.34) {
+                ThinScroll(thumbWidth: 3, trailingInset: 3, depth: 0.34) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(model.log.enumerated()), id: \.offset) { idx, line in
                             Text(line)
