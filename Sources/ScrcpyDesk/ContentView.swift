@@ -529,8 +529,6 @@ struct ContentView: View {
 
     /// 右栏滚动视口高度（ThinScroll 量出来的）
     @State private var rightViewport: CGFloat = 0
-    /// 右栏滚动内容高度（ThinScroll 量出来的）。只用来判断「内容有没有溢出视口」。
-    @State private var rightContent: CGFloat = 0
     /// 日志框顶部在右栏**滚动内容**里的偏移（与滚动量无关）
     @State private var logTop: CGFloat = 0
     /// 每条设备行的实际高度（下标 → 高度）。mac 行高不固定，只能现场量。
@@ -1019,7 +1017,6 @@ struct ContentView: View {
             // 同等不透明度下面积大 + 抗锯齿占比小会显得淡，所以宽的这条单独加深补回来。
             ThinScroll(fillViewport: true, onLayout: { viewport, content in
                 rightViewport = viewport
-                rightContent = content
                 report("右栏", content: content, viewport: viewport)
             }, onScroll: { offset in
                 if abs(offset - rightScrollOffset) > 0.5 { rightScrollOffset = offset }
@@ -1053,19 +1050,13 @@ struct ContentView: View {
             // 与工具栏吸顶同理（布局兄弟、不重叠）：滚动内容被容器裁掉，
             // 永远画不到这块里 → ≥4 行滚到底时日志框底边框也停在 app 底边上方 15pt。
             // ≤3 行时内容刚好等于视口，这块 15pt 与原来内容里的 padding 视觉完全等价。
+            //
+            // ⚠️ **这里只是一块纯留白，没有任何边线 / 投影**（2026-12-13 用户定，与 Windows 对齐）：
+            // Windows 端是 `.app` 的 `padding-bottom: 15px` 天然留白，同样不带线。
+            // 试过朝上的投影（0.10 / 0.16 / 0.20 三组参数，用户始终觉得怪 —— 光源方向与
+            // 工具栏朝下的吸顶投影矛盾），也试过 1pt 实线，最终都去掉：两端一致比装饰重要。
             Color.clear
                 .frame(height: Self.rightPadBottom)
-                .overlay(alignment: .top) {
-                    // 吸底边线：内容溢出视口且没滚到底时出现，滚到底（内容完全露出来）时消失。
-                    // ≤3 行不滚动 → 透明度 0，观感与改动前完全一致。
-                    // ⚠️ **这里用实线，不用投影**（2026-12-13 用户定）：工具栏吸顶的投影朝下，
-                    // 意味着光从上往下打；底部再来一个朝上的投影就成了「光从下面打上来」，
-                    // 两个矛盾的光源放在同一个界面里看着总是怪。所以底部只给一条实打实的边。
-                    Rectangle()
-                        .fill(Theme.hairline.opacity(bottomStuck ? 1 : 0))
-                        .frame(height: 1)
-                        .allowsHitTesting(false)
-                }
         }
     }
 
@@ -1099,17 +1090,6 @@ struct ContentView: View {
     /// ≤3 行右栏不滚动，永远为 false，投影不会出现。
     private var toolbarStuck: Bool {
         model.mergedDevices.count > Self.scrollRows && rightScrollOffset > 0.5
-    }
-
-    /// 底部吸底块「被顶到了」—— **与 `toolbarStuck` 完全对称**：
-    /// 投影表示「有内容被压在下面」，所以两头都该消失、中间过程都在。
-    /// - 滚到最顶（offset = 0）→ 没有内容压在工具栏下 → 吸顶投影消失
-    /// - 滚到最底（offset = maxScroll）→ 内容底边 == 容器底边，日志框底边框完整露出来，
-    ///   没有任何东西被裁 → 吸底投影消失
-    /// ≤3 行内容高度 == 视口，第一项直接为 false，投影永远不会出现。
-    private var bottomStuck: Bool {
-        let maxScroll = rightContent - rightViewport
-        return rightContent > rightViewport + 1 && rightScrollOffset < maxScroll - 0.5
     }
 
     private func setRowHeight(_ idx: Int, _ h: CGFloat) {
