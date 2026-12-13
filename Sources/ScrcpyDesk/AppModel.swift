@@ -231,6 +231,9 @@ final class AppModel: ObservableObject {
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
     private var autoDetectedUSB = ""
+    /// adb server 僵死的提示已经发过了（避免每 2 秒刷一次屏）。服务恢复后重置，
+    /// 下次再僵死还能再提示。
+    private var serverStuckNotified = false
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -600,6 +603,27 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard ready, !demo, !autoPaused, !redetecting, !scanRunning, !identifying, !progressFilling else { return }
         adbQueue.async { [weak self] in
             guard let self else { return }
+            // adb server 健康探测**放在最前面**（2026-12-13）：
+            // 服务僵死时下面的 adb devices 要白等满 5 秒超时，探测放后面就得多等 5 秒。
+            // 放最前面，僵死后 1~3 秒就能确诊并提示（轮询间隔 0~2 秒 + 探测 1 秒）。
+            // 平时零感知：一次本地连接、一问一答几个字节。
+            switch Self.probeServerHealth(timeout: 1.0) {
+            case .alive:
+                if self.serverStuckNotified {
+                    self.serverStuckNotified = false
+                    self.debugLog("[健康] adb server 已恢复响应")
+                }
+            case .unresponsive:
+                self.debugLog("[健康] adb server 僵死（5037 连得上但不回应 host:version）")
+                if !self.serverStuckNotified {
+                    self.serverStuckNotified = true
+                    self.main { self.append(Self.serverStuckGuide) }
+                }
+            case .notRunning:
+                // 服务没起不算僵死（启动时本来就会起；扫描 / 重新探测流程自己会处理）
+                break
+            }
+
             let rawList = Self.adbDevices(self.adbBin)
             self.debugLog("[轮询] adb devices → " + (rawList.isEmpty ? "(空)" :
                 rawList.map { "\($0.serial)=\($0.state)" }.joined(separator: ", ")))
@@ -1057,8 +1081,136 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     private static func adbDevices(_ adb: String) -> [Device] {
         let r = Shell.run(adb, ["devices", "-l"], timeout: Timeout.adbDevices)
+        // ⚠️ 失败/超时**不要解析**：超时返回的是「命令超时（5 秒）：…」这句中文提示，
+        // 按空格切开超过 2 段，会被 parseDevices 当成一台设备（serial = 「命令超时（5」）。
+        // 后面的 IP 校验能挡住它不造成实际损害，但脏数据确实进过列表，从根上掐掉。
+        guard r.status == 0 else { return [] }
         return parseDevices(r.output)
     }
+
+    /// 带「这次询问成功了吗」的版本（2026-12-13 用户要求先备着，以后可能用到）。
+    /// 现有的 adbDevices 保持原样，十二处调用一行不动 —— 这个版本目前没人调用。
+    struct AdbDevicesResult {
+        let devices: [Device]
+        let ok: Bool          // 退出码 0
+        let timedOut: Bool    // 退出码 124（Shell.run 的超时标记）
+    }
+
+    private static func adbDevicesFull(_ adb: String) -> AdbDevicesResult {
+        let r = Shell.run(adb, ["devices", "-l"], timeout: Timeout.adbDevices)
+        guard r.status == 0 else {
+            return AdbDevicesResult(devices: [], ok: false, timedOut: r.status == 124)
+        }
+        return AdbDevicesResult(devices: parseDevices(r.output), ok: true, timedOut: false)
+    }
+
+    // MARK: - adb server 健康探测（2026-12-13）
+
+    /// adb server 的三种状态。
+    /// - alive：连上 5037 并正确回答了「你是什么版本」
+    /// - unresponsive：**连上了但不回应** —— 这才是僵死（进程还在、端口还占着、但不处理请求）
+    /// - notRunning：5037 没人听（服务没起，不是僵死）
+    enum ServerHealth {
+        case alive
+        case unresponsive
+        case notRunning
+    }
+
+    /// 轻量探测：直接连本地 5037 发一句 `host:version`，超时自己定（默认 1 秒）。
+    ///
+    /// **为什么不经过 adb 可执行文件**：`adb devices` 要服务把每台设备挨个问一遍，
+    /// 某台设备卡住就会超时 5 秒 —— 而这 5 秒分不清「服务僵死」和「服务在等一台卡住的设备」。
+    /// `host:version` 不涉及任何设备，服务自己就能答，所以：
+    /// - 1 秒内答上来 → 服务活着（确诊）
+    /// - 1 秒不回答   → 服务僵死（确诊）
+    /// 证据是**双向完整**的，两个方向都能下结论。
+    /// 开销：一次本地连接、一问一答几个字节，可以忽略。
+    static func probeServerHealth(timeout: TimeInterval = 1.0) -> ServerHealth {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return .notRunning }
+        defer { close(fd) }
+
+        // ⚠️ **必须用非阻塞 + poll**（2026-12-13 实测踩坑）：
+        // 第一版用 SO_RCVTIMEO 设 1 秒接收超时，在 macOS 上**没有生效** ——
+        // 连上一个不响应的服务后 recv 永久阻塞，把整个后台队列卡死，轮询从此不再跑
+        // （debug.log 停在僵死那一刻，之后一行都没有）。
+        // 改成非阻塞 socket，所有等待都交给 poll，超时完全可控。
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(5037).bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let ms = Int32(timeout * 1000)
+
+        let rc = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
+                connect(fd, p, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc != 0 {
+            // 非阻塞 connect：连不上是"还没连上"，要 poll 等它出结果
+            guard errno == EINPROGRESS else { return .notRunning }
+            var wfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&wfd, 1, ms) > 0 else { return .notRunning }
+            var soErr: Int32 = 0
+            var soLen = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen)
+            guard soErr == 0 else { return .notRunning }
+        }
+
+        // adb 协议（实测确认）：
+        // · 请求：长度是 **4 个字符的十六进制 ASCII**（如 "000c"），不是二进制 4 字节 —— 容易写错
+        // · 回应：直接是 "OKAY" 或 "FAIL" 四个字节，**没有长度前缀**
+        //   （完整回应形如 "OKAY00040029"，后面那段是版本号长度 + 版本号，我们不需要）
+        let payload = Array("host:version".utf8)
+        var req = Data(String(format: "%04x", payload.count).utf8)
+        req.append(contentsOf: payload)
+
+        let sent = req.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return send(fd, base, raw.count, 0)
+        }
+        guard sent == req.count else { return .unresponsive }
+
+        // 这里就是僵死判定点：等可读，超时就说明它不回应。
+        var rfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&rfd, 1, ms) > 0 else { return .unresponsive }
+
+        var resp = [UInt8](repeating: 0, count: 4)
+        let got = recv(fd, &resp, 4, 0)
+        guard got == 4 else { return .unresponsive }
+
+        let text = String(bytes: resp, encoding: .utf8) ?? ""
+        return text == "OKAY" ? .alive : .unresponsive
+    }
+
+    /// adb server 僵死时给用户看的话（2026-12-13 用户定格式）。
+    ///
+    /// 格式铁律（用户明确）：
+    /// ① 三个惊叹号开头，先说「卡死了、要清理后台」
+    /// ② 「请用终端执行如下代码：」后面**单独一行，只能有代码**——
+    ///    不许有引号、不许有任何废话（用户要能整行复制）
+    /// ③ 另起一行教怎么开终端、怎么粘贴、包括按回车
+    /// ④ 说清楚代价
+    /// ⚠️ 代码行不要用 `adb.*server` 这类带 `*` 的写法 —— zsh 遇到匹配不到文件的
+    /// 通配符会直接报 no matches found 并拒绝执行，用户会卡在那一步。
+    /// `fork-server` 是 adb server 命令行里的固定片段，不含通配符，zsh/bash 都能原样通过。
+    static let serverStuckGuide = """
+    ❗❗❗ adb 服务卡死了，连不上设备，清理一下后台就好。
+
+    请用终端执行如下代码：
+
+    pkill -9 -f fork-server
+
+    打开终端：按 ⌘ + 空格，输入「终端」，按回车。
+    粘贴代码：按 ⌘ + V，再按回车执行。
+    ⚠️ 代价：所有连着的安卓设备都会断开，别的正在用 adb 的程序也会断线。
+    执行完重开本 App 就能恢复。
+    """
 
     private static func parseDevices(_ text: String) -> [Device] {
         var out: [Device] = []
