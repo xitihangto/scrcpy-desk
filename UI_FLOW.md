@@ -417,10 +417,19 @@ VStack(spacing: 0) {
 - `fixedLogHeight` 相应**不减 `rightPadBottom`**（视口本身已经不含它了）。
 - **投影方向朝上**（`overlay(alignment: .top)` + `offset(y: -2)`），
   与工具栏吸顶投影（朝下）对称。
-- `bottomStuck` 与 `toolbarStuck` 判断条件**不同**，别抄：
-  - `toolbarStuck` = 行数 > 3 **且** `scrollOffset > 0.5`（内容真的滚到工具栏下面了）
-  - `bottomStuck` = `rightContent > rightViewport + 1`（**只要需要滚动**就成立 ——
-    内容本来就已经伸到吸底块下面去了，与滚没滚无关）
+- **两头的投影都会消失**（2026-12-13 用户要求，已修正）：
+  投影的物理含义是「**有内容被压在下面**」，所以：
+  - 滚到最顶（`offset = 0`）→ 没有内容压在工具栏下 → 吸顶投影消失
+  - 滚到最底（`offset = maxScroll`）→ 内容底边 == 容器底边，日志框底边框完整露出来，
+    没有任何东西被裁 → 吸底投影消失
+  - 中间过程两条都在 —— 与 `position: sticky` 常见的效果一致。
+  ⛔ **第一版写错过**：只判了「内容溢出视口」，没判滚动位置，导致滚到底投影还在。
+- 判断条件（两条**结构对称**，但表达式不同，别互相抄）：
+  ```swift
+  toolbarStuck = 行数 > scrollRows && scrollOffset > 0.5                    // 没滚到最顶
+  bottomStuck  = rightContent > rightViewport + 1                           // 需要滚动
+               && scrollOffset < (rightContent - rightViewport) - 0.5        // 且没滚到最底
+  ```
 - ⛔ Windows 端**未同步**（用户明确这次只做 mac）。
 
 ---

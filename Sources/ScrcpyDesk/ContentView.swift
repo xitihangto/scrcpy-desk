@@ -1100,11 +1100,15 @@ struct ContentView: View {
         model.mergedDevices.count > Self.scrollRows && rightScrollOffset > 0.5
     }
 
-    /// 底部吸底块「被顶到了」—— 内容溢出视口就成立（此时日志框底部必然压在吸底块上沿）。
-    /// 与 toolbarStuck 不同：不看滚动量，只要**需要滚动**就出投影 —— 因为内容本来就已经
-    /// 伸到吸底块下面去了；≤3 行内容高度 == 视口，永远 false。
+    /// 底部吸底块「被顶到了」—— **与 `toolbarStuck` 完全对称**：
+    /// 投影表示「有内容被压在下面」，所以两头都该消失、中间过程都在。
+    /// - 滚到最顶（offset = 0）→ 没有内容压在工具栏下 → 吸顶投影消失
+    /// - 滚到最底（offset = maxScroll）→ 内容底边 == 容器底边，日志框底边框完整露出来，
+    ///   没有任何东西被裁 → 吸底投影消失
+    /// ≤3 行内容高度 == 视口，第一项直接为 false，投影永远不会出现。
     private var bottomStuck: Bool {
-        rightContent > rightViewport + 1
+        let maxScroll = rightContent - rightViewport
+        return rightContent > rightViewport + 1 && rightScrollOffset < maxScroll - 0.5
     }
 
     private func setRowHeight(_ idx: Int, _ h: CGFloat) {
