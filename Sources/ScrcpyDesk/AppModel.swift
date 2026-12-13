@@ -242,9 +242,16 @@ final class AppModel: ObservableObject {
     /// 用户不操作的话界面完全无感地过去；万一点了，日志说一声即可。
     /// 投屏参数（画质 / 码率 / 帧率）不碰 adb，照常可用。
     private var healing = false
-    /// 自愈已尝试次数。上限 2 次：第 3 次还僵死就放弃、改出长文案，
+    /// 自愈已尝试次数。上限 2 次：第 3 次还僵死就放弃、改出短文案，
     /// 免得 server 起来又僵死时无限循环重启（用户 2026-12-13 定）。
     private var healAttempts = 0
+    /// 自愈期间静默常规日志（2026-12-13 用户定）：恢复过程中会重复跑
+    /// 「检测到 WiFi / 检测到 USB / 有线兜底 / 列表加入设备」这些常规流程，
+    /// 同一件事在日志里出现两三遍，看着像出问题了。恢复期间一律不写，
+    /// 只留自愈自己的两句话。
+    /// ⚠️ 用**时间戳**而不是布尔值 —— 万一恢复流程卡住，静默也会自己到期，
+    /// 不会永久闭嘴。被静默的行仍进 debug.log，排查不受影响。
+    private var logMuteUntil: Date?
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -618,7 +625,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 投屏参数（画质 / 码率 / 帧率）不碰 adb，不走这里，照常可用。
     private func blockedByHealing() -> Bool {
         guard healing else { return false }
-        append("正在恢复 adb 服务，请稍候")
+        appendForce("正在恢复 adb 服务，请稍候")
         return true
     }
 
@@ -646,13 +653,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard healAttempts < 2 else {
             // 试满 2 次还僵死 → 说明不是「重启一下就好」，给长文案
             serverStuckNotified = false
-            notifyStuck(own: false, reason: "自愈已试满 2 次，放弃，改出长文案")
+            logMuteUntil = nil
+            notifyStuck(own: true, reason: "自愈已试满 2 次，放弃")
             return
         }
 
         healAttempts += 1
         healing = true
-        main { self.append("正在恢复 adb 服务…") }
+        // 静默整个恢复过程（含随后的重连与下一轮轮询）的常规日志
+        logMuteUntil = Date().addingTimeInterval(40)
+        main { self.appendForce("检测到 adb server 异常，开始重启服务并尝试恢复…") }
         let stuckPID = owner?.pid
         adbQueue.async { [weak self] in
             guard let self else { return }
@@ -666,7 +676,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         serverStuckNotified = true
         debugLog("[健康] 出提示（\(reason)）")
         let text = own ? Self.serverStuckOwnGuide : Self.serverStuckGuide
-        main { self.append(text) }
+        main { self.appendForce(text) }
     }
 
     /// 自动治愈自己的 server（在 adbQueue 里跑，不阻塞界面）。
@@ -707,9 +717,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // ⚠️ 必须重置再提示：之前出过的提示是「正在恢复」，
                 // 现在情况变成「自愈失败」，不能因为发过一次就静默（用户会看不到任何说明）。
                 self.serverStuckNotified = false
-                // 自愈失败说明 server 杀不掉或起不来 —— 重启 app 也未必行，
-                // 所以给六行长文案（里面那条命令更通用），而不是「请重启本 app」。
-                self.notifyStuck(own: false, reason: "自愈失败，改出长文案")
+                self.logMuteUntil = nil
+                // ⚠️ 自己的 server 一律短文案（2026-12-13 用户定）—— 重启 app 时
+                // 退出流程会用 lsof + SIGKILL 把它清掉，比让用户开终端跑命令省事得多。
+                self.notifyStuck(own: true, reason: "自愈失败")
             }
             return
         }
@@ -723,7 +734,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         main {
             self.healing = false
             self.serverStuckNotified = false
-            self.append("已自动重启 adb 服务，设备恢复中")
+            self.appendForce("adb server 成功重启，已恢复")
+            // 静默再延 15 秒：盖住随后的重连与下一轮轮询（它们会重复报
+            // 「检测到 WiFi / 检测到 USB / 有线兜底」，用户看着像出问题了）
+            self.logMuteUntil = Date().addingTimeInterval(15)
             // 立刻主动重连已知无线设备（复用自动重连逻辑，带 SN 核对），
             // 不等下一轮轮询 —— 这样设备栏不会出现空窗。
             self.retryOfflineWireless()
@@ -1369,7 +1383,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 僵死的是**我们自己**的 adb server 时给用户看的一句话（2026-12-13 用户拟）。
     /// 这种情况下用户重启 app 就能恢复（退出时 kill-server + pkill 自己那份）。
-    static let serverStuckOwnGuide = "❗ 检测到 adb server 异常，请重启本 app 以恢复正常"
+    /// 自己的 server 出问题（自愈失败 / 投屏中不自愈 / 试满上限）—— 一律这句短文案。
+    /// ⚠️ **自己的 server 绝不出长文案**（2026-12-13 用户定）：长文案是给「别人的 server」
+    /// 准备的，那种情况 app 无权动手、才需要用户开终端。
+    static let serverStuckOwnGuide = "❗ adb 服务重启失败，请重启本 app 以恢复正常"
 
     ///
     /// ⚠️ 代码用 `pkill -9 -f fork-server`：不含 `*` 通配符 —— zsh 遇到匹配不到文件的
@@ -3547,6 +3564,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     func append(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // 自愈静默期：常规日志一律不写界面（仍进 debug.log，排查不受影响）
+        if let until = logMuteUntil {
+            if Date() < until {
+                debugLog("[静默] " + trimmed)
+                return
+            }
+            logMuteUntil = nil
+        }
+        if Thread.isMainThread { appendNow(trimmed) } else { DispatchQueue.main.async { self.appendNow(trimmed) } }
+    }
+
+    /// 不受静默影响的日志 —— 只给自愈自己的两句话、以及「点击被拦截」的回应用。
+    func appendForce(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if Thread.isMainThread { appendNow(trimmed) } else { DispatchQueue.main.async { self.appendNow(trimmed) } }
