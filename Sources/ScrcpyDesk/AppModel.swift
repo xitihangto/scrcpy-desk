@@ -2709,7 +2709,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     st.hasWifi = true
                     st.isOnline = true
                     self.presence[sn] = st
-                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入；地址映射已补")
+                    // ⚠️ **必须也进 verified**（2026-12-13 修）：N 不计它，但上屏那一帧的
+                    // 数据源 scanResultDevices() 只认 verified + pendingUSBDevices。
+                    // 不加的话，USB 已插线的设备上屏时只有 USB 一条，WiFi 要等 2 秒后
+                    // 下一轮轮询才被带进来 —— 用户看到的就是「WiFi 慢半拍才出现」，
+                    // 违反「设备栏与卡片同一帧出现」的铁律。
+                    verified.append(DiscoveredDevice(ip: ip, port: port, serial: sn,
+                                                     brand: meta.brand, model: meta.model,
+                                                     market: meta.market, android: meta.android,
+                                                     state: "device"))
+                    self.debugLog("[N] \(addr) 的 SN \(sn) 已见过（USB 或已确认的无线），不计入 N；但已加入上屏列表")
                     continue
                 }
                 counted += 1
