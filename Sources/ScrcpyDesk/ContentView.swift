@@ -775,25 +775,24 @@ struct ContentView: View {
     /// 2 号卡：投屏方式（2026-12-15 用户定的改版）。
     /// 原来这里叫「USB 插线探测」，靠一个「已插入」胶囊 + 显示**第一台** USB 设备 ——
     /// 同时插两台以上 USB 时永远只显示一台，信息不准。彻底换成投屏方式开关。
+    ///
+    /// ⚠️ **恒定三行，不许出现第四行**（2026-12-15 用户定）：
+    /// ① 当前投屏方式（开关靠右） ② 设备信息 / 兜底提示 ③ 支持方式 / 未选择。
+    /// 字体沿用上一版卡片的设置（正文 10.5、序列号 9.5 等宽）。
     private var detectCard: some View {
         GlassPanel(tint: Theme.purpleSys, tint2: Theme.indigoSys) {
             VStack(alignment: .leading, spacing: 8) {
+                // 第一行：当前投屏方式 + 开关（靠右）
                 HStack(spacing: 6) {
-                    Image(systemName: "cable.connector")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                    Text("投屏方式").font(.system(size: 11.5, weight: .semibold))
-                    Spacer()
+                    Text("当前投屏方式：\(model.linkMode.label)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
                     LinkModeSwitch(mode: model.linkMode) {
                         model.toggleLinkMode()
                     }
                 }
-
-                // 第一行：当前投屏方式
-                Text("当前投屏方式：\(model.linkMode.label)")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.95))
-                    .lineLimit(1)
 
                 // 第二行：选中设备的「名字 + 序列号」；没选就兜底提示。
                 // 序列号取**当前开关所在那条链路**的（拨在 USB 就显示 USB 序列号，拨在无线就显示地址），
@@ -822,11 +821,18 @@ struct ContentView: View {
                         .truncationMode(.tail)
                 }
 
-                // 设备支持哪几种方式（没选设备时不显示）
-                if model.selectedLinkSupport != .none {
+                // 第三行：这一行**恒定显示**（没选设备时是「当前未选择设备」）——
+                // 卡片高度不能因为选没选设备而跳变。
+                if model.selectedLinkSupport == .none {
+                    Text("当前未选择设备")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
                     Text("当前设备支持投屏方式：\(model.selectedLinkSupport.label)")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.white.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -839,14 +845,22 @@ struct ContentView: View {
     /// 左 = USB 插头（有线），右 = WiFi（无线）。**滑块在图标的下方图层**，不遮挡图标；
     /// 滑块停在哪一侧，图标就代表当前投屏方式。
     /// 光源在左上角 → 胶囊内阴影、圆点投影都落在右下。
+    ///
+    /// 几何（2026-12-15 用户定）：
+    /// · 胶囊宽 = **两个圆的直径**（trackW = 2 × knob），所以每一侧正好容得下一个圆；
+    /// · 圆停在最边上时，距胶囊左右边缘**各留 1px**（inset = 1）；
+    /// · 图标与圆心**用同一个偏移量**，保证图标正好在圆内居中。
     private struct LinkModeSwitch: View {
         let mode: LinkMode
         let action: () -> Void
         @State private var knobOffset: CGFloat = 0
 
-        private let trackW: CGFloat = 54
-        private let trackH: CGFloat = 24
         private let knob: CGFloat = 20
+        private let inset: CGFloat = 1          // 圆距胶囊左右边缘的间距
+        private var trackW: CGFloat { knob * 2 }  // 胶囊宽 = 两个圆的直径
+        private let trackH: CGFloat = 24
+        /// 圆心离胶囊中心的距离：半个胶囊宽 − 半个圆 − 1px 边距
+        private var travel: CGFloat { trackW / 2 - knob / 2 - inset }
 
         var body: some View {
             ZStack {
@@ -872,24 +886,23 @@ struct ContentView: View {
                     .offset(x: knobOffset)
                     .animation(.spring(response: 0.26, dampingFraction: 0.78), value: knobOffset)
 
-                // 两侧图标（在上层）
-                HStack(spacing: 0) {
-                    Image(systemName: "cable.connector")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.95))
-                        .frame(width: trackW / 2)
-                    Image(systemName: "wifi")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.95))
-                        .frame(width: trackW / 2)
-                }
+                // 两侧图标（在上层）。颜色取设备栏的：USB 用琥珀、WiFi 用蓝紫。
+                // 位置与圆心同一个偏移量 → 图标正好在圆内居中。
+                Image(systemName: "cable.connector")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                    .offset(x: -travel)
+                Image(systemName: "wifi")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .offset(x: travel)
             }
             .frame(width: trackW, height: trackH)
             .contentShape(Capsule())
             .onTapGesture { action() }
-            .onAppear { knobOffset = (mode == .usb ? -1 : 1) * (trackW - knob) / 2 }
+            .onAppear { knobOffset = (mode == .usb ? -1 : 1) * travel }
             .onChange(of: mode) { newValue in
-                knobOffset = (newValue == .usb ? -1 : 1) * (trackW - knob) / 2
+                knobOffset = (newValue == .usb ? -1 : 1) * travel
             }
         }
     }
