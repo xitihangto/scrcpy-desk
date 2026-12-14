@@ -318,6 +318,11 @@ final class AppModel: ObservableObject {
     /// 核对过一次就够了：认出来就固化映射，没认出来也记一笔，别每 2 秒重读一遍。
     /// 扫描 / 重新探测 / 重置 App 时清空。
     private var snVerifiedAddrs: Set<String> = []
+    /// 「掉线设备复活扫描」上次跑完的时刻（2026-12-14）。
+    /// 扫网段比读一次 adb 贵得多，不能每 2 秒都扫 —— 两次之间至少隔 reviveScanInterval。
+    private var lastReviveScanAt: Date?
+    /// 复活扫描的最小间隔：30 秒。设备掉线后不需要秒回，用户重新插线/开 WiFi 都有反应时间。
+    private let reviveScanInterval: TimeInterval = 30
     /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
     /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
     private var zombiePrefixes: Set<String> = []
@@ -855,6 +860,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 负担：只在出现「不认识的无线地址」时读一次，且每个地址只核对一次。
             self.adoptWirelessBySN(rawList)
 
+            // 上面那条只覆盖「adb 列表里已经出现」的情况。纯 USB 设备拔线后
+            // adb 列表里压根不会有它的无线地址（没人主动 connect），所以还要主动扫网段去连。
+            // ⛔ 只在「确实有设备掉线且没有 IP 记录」时才扫，30 秒最多一次。
+            self.reviveOfflineByScan()
+
             // C 规则：非扫描时段设备栏绝不新增行，只有 USB 插入可以。
             // 认不出来的新地址直接丢掉（要发现新设备请点「重新探测」）。
             let known = rawList.filter { d in
@@ -947,6 +957,109 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 continue
             }
             debugLog("[WiFi认领] \(addr) 的序列号 \(got) 与已认识但离线的设备一致 → 认领，用 WiFi 重新上线")
+            pinAlias(sn: got, addr: addr)
+            main { self.markWifiOnline(sn: got, addr: addr) }
+        }
+    }
+
+    /// 纯 USB 识别的设备掉线后，让它用 WiFi 形式重新上线（2026-12-14 用户定，必须做）。
+    ///
+    /// **只靠轮询，不靠 mDNS**（mDNS 已彻底删除）。
+    ///
+    /// **为什么需要**：纯 USB 设备从没走过 WiFi，总参数里没有它的 IP：
+    ///   ① 自动重连要求「记着 IP」→ 永远轮不到它；
+    ///   ② 就算 adb 里出现了它的无线地址，轮询也会当成「不认识的新设备」丢掉。
+    ///   而 adb 不会凭空去连一台设备 —— 必须有人发 connect，它才会出现在列表里。
+    ///
+    /// **做法**：扫本机网段的 5555 端口 → 对扫到的地址 connect → 读序列号核对
+    /// → 序列号对得上总参数里某台「已认识但当前不在场」的设备 → 认领，固化映射、标回在线。
+    ///
+    /// ⛔ 这是「连上设备读到序列号再核对」，**不是由 IP 反查身份** —— 合法途径。
+    /// ⛔ 认不出来的地址**什么都不做**（不删映射、不断开）—— 那是别人的设备或别的 app 的连接。
+    ///
+    /// **负担控制**：
+    ///   - 只在「确实有设备掉线、且它没有 IP 记录」时才扫；都在线时零开销；
+    ///   - 两次扫描之间至少隔 30 秒（扫网段比读一次 adb 贵得多）；
+    ///   - 每个地址整个会话只核对一次（记在 snVerifiedAddrs）；
+    ///   - 投屏期间绝不跑（最高优先级原则）。
+    ///
+    /// 必须在 adbQueue 里调用（要跑 adb 命令）。
+    private func reviveOfflineByScan() {
+        // 投屏期间绝不碰网络；探测期间总参数正在重建，也不跑
+        guard ready, !demo, !running, !busy,
+              !redetecting, !scanRunning, !progressFilling, !identifying else { return }
+        guard !serverStuckNotified else { return }   // 服务僵死时别白等
+
+        // 只为「已认识、当前不在场、且没有 IP 记录」的设备跑 —— 有 IP 的交给自动重连
+        let orphans = presence.filter { key, st in
+            !st.isOnline && st.lastIP.isEmpty
+        }
+        guard !orphans.isEmpty else { return }
+
+        // 节流：两次扫描至少隔 30 秒
+        if let last = lastReviveScanAt, Date().timeIntervalSince(last) < reviveScanInterval { return }
+        lastReviveScanAt = Date()
+
+        let port = record?.port ?? 5555
+        let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
+        guard !prefixes.isEmpty else { return }
+        let myIPs = Set(LocalNetwork.lanIPv4s().map { $0.ip })
+        let hosts = prefixes.flatMap { p in
+            (1...254).map { host in (host: "\(p.prefix).\(host)", bind: p.bind) }
+        }.filter { !myIPs.contains($0.host) }
+
+        debugLog("[复活扫描] \(orphans.count) 台掉线设备没有 IP 记录（\(orphans.keys.sorted().joined(separator: ","))），扫 \(hosts.count) 个地址找 5555")
+
+        // 并发扫端口（复用扫描阶段那套骨架）
+        let queue = DispatchQueue(label: "scrcpy.revive", attributes: .concurrent)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var hits: [String] = []
+        for h in hosts {
+            group.enter()
+            queue.async {
+                let ok = LocalNetwork.portOpen(h.host, port, timeoutMS: 400, bindTo: h.bind)
+                if ok {
+                    lock.lock(); hits.append(h.host); lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.wait()
+
+        let candidates = hits.sorted().filter { !snVerifiedAddrs.contains("\($0):\(port)") }
+        guard !candidates.isEmpty else {
+            debugLog("[复活扫描] 扫到 \(hits.count) 个端口，没有任何新地址可试")
+            return
+        }
+        debugLog("[复活扫描] 扫到 \(hits.count) 个端口，逐个连接核对序列号")
+
+        // 逐个连接 + 核对（串行，避免把 adb 队列堵住）
+        for ip in candidates {
+            let addr = "\(ip):\(port)"
+            snVerifiedAddrs.insert(addr)
+            let r = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+            let out = r.output.lowercased()
+            guard out.contains("connected to"), !out.contains("failed") else {
+                debugLog("[复活扫描] \(addr) 连接失败")
+                continue
+            }
+            let meta = fetchMeta(serial: addr)
+            let got = meta.sn
+            guard !got.isEmpty else {
+                debugLog("[复活扫描] \(addr) 连上了但读不到序列号，本轮不认领（保留原状，不断开）")
+                continue
+            }
+            // 序列号必须对得上总参数里某台设备，且那台当前不在场
+            guard let st = presence[got] else {
+                debugLog("[复活扫描] \(addr) 的序列号 \(got) 不在总参数里 → 是别的设备，不认领")
+                continue
+            }
+            if st.isOnline {
+                debugLog("[复活扫描] \(addr) 的序列号 \(got) 当前在线，不认领")
+                continue
+            }
+            debugLog("[复活扫描] \(addr) 的序列号 \(got) 与已认识但掉线的设备一致 → 认领，用 WiFi 重新上线")
             pinAlias(sn: got, addr: addr)
             main { self.markWifiOnline(sn: got, addr: addr) }
         }
@@ -1268,6 +1381,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowOrderNext = 0
         announcedKeys.removeAll()
         snVerifiedAddrs.removeAll()   // 新一轮探测：已核对过的地址重新核对
+        lastReviveScanAt = nil        // 复活扫描的节流也归零
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
@@ -2566,6 +2680,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         prevAlias = [:]
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
         snVerifiedAddrs.removeAll() // 已核对过的地址也归零（重置 = 从零开始）
+        lastReviveScanAt = nil        // 复活扫描的节流也归零
         pendingUnreachable = []
         pendingVerified = []
         wiredFallback = false
@@ -2791,6 +2906,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowOrder.removeAll()
         rowOrderNext = 0
         snVerifiedAddrs.removeAll()   // 新一轮扫描：已核对过的地址重新核对
+        lastReviveScanAt = nil        // 复活扫描的节流也归零
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
