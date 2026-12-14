@@ -2774,6 +2774,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             // 双在线时拔掉 USB：无线还在，只是少了一条链路
             if old.hasUSB && !now.hasUSB && now.hasWifi {
+                // ⚠️ **插入时也会走到这里，必须挡住**（2026-12-15 用户给的事实）：
+                // 插上数据线 → 我们自己发「切无线」（adb tcpip 5555）→ 手机调试服务重启一次
+                // → USB 那条通道短暂断开 → 这里就会报一条「USB 已断开」。
+                // 可用户根本没拔线，报了就是误导（每次插拔提示两次，插入那次是假的）。
+                //
+                // 修法与「插线握手不判掉线」同一套判据：**线还插在总线上 = 不是拔线**。
+                // 真拔线时总线复核三次都不在 → 照常报；切无线造成的短暂断开 → 总线上还在 → 不报。
+                let sn = !now.serial.isEmpty ? now.serial : key
+                let stillPlugged = !sn.contains(":") && onBusWithRecheck(sn)
+                if stillPlugged {
+                    debugLog("[USB提示] \(key) USB 通道短暂断开，但线还在总线上（切无线导致）→ 不报「USB 已断开」")
+                    continue
+                }
                 let n = self.nameFor(serial: key, fallback: now.name)
                 main { self.append("🔌 \(n) 的 USB 已断开，已切换为无线连接") }
             }
