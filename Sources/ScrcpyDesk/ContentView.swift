@@ -553,6 +553,8 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
+        // 「已选」胶囊的冒泡用它量位置（`PickedBody` 里 `.frame(in: .named("appRoot"))`）。
+        .coordinateSpace(name: "appRoot")
         // 自愈期间的「全局点击拦截」（2026-12-13 用户定）：
         // 不是按钮内部判断后 return —— 而是盖一层透明遮罩，**任何点击根本到不了按钮**，
         // 所以不会执行任何代码、不会弹窗、不会开面板。只在日志里回一句黄三角提示。
@@ -575,6 +577,9 @@ struct ContentView: View {
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
         }
+        // ⚠️ 「已选」胶囊的冒泡**必须画在最后**（最外层）——
+        // 画在胶囊身上会被设备栏卡片的圆角裁剪和滚动容器截断。详见 PickedTipLayer。
+        .overlay(alignment: .topLeading) { PickedTipLayer() }
         .sheet(isPresented: $showShortcuts) {
             ShortcutsSheet(model: model, isPresented: $showShortcuts)
         }
@@ -1526,7 +1531,7 @@ struct PickedCapsuleStyle: ButtonStyle {
         let configuration: Configuration
         @State private var angle: Double = 0        // 边框流转角度
         @State private var hovering = false        // 鼠标悬停：外圈向外扩 1px
-        @State private var tipVisible = false      // 冒泡提示是否已经浮出
+        @State private var anchorFrame: CGRect = .zero   // 胶囊在根坐标系里的位置
         @State private var tipTask: Task<Void, Never>?
 
         /// 冒泡延迟（秒）。系统自带的 `.help()` 延迟太久（实测要等一两秒），
@@ -1546,12 +1551,22 @@ struct PickedCapsuleStyle: ButtonStyle {
                 .background(capsuleFill)
                 .overlay(flowBorder)
                 .overlay(hoverRing)
-                // ⚠️ 冒泡提示**自己画**，不用系统的 `.help()` ——
-                // `.help()` 的延迟由系统定、实测太久；这里延迟自己控制（0.5 秒，与 win 对齐）。
-                .overlay(alignment: .top) { tipBubble }
+                // ⚠️ **冒泡不在这里画** —— 画在根视图最外层的 `PickedTipLayer` 里。
+                // 画在胶囊身上会被两处裁掉：设备栏卡片的圆角裁剪（clipShape）+ 滚动容器。
+                // 这里只负责把「我在根坐标系里的位置」量出来报上去。
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("appRoot")) } action: { newFrame in
+                    if abs(newFrame.minX - anchorFrame.minX) > 0.5
+                        || abs(newFrame.minY - anchorFrame.minY) > 0.5
+                        || abs(newFrame.width - anchorFrame.width) > 0.5 {
+                        anchorFrame = newFrame
+                    }
+                }
                 .accessibilityHint("点击取消选择")
                 .onHover(perform: handleHover)
-                .onDisappear { tipTask?.cancel() }
+                .onDisappear {
+                    tipTask?.cancel()
+                    PickedTipCenter.shared.visible = false
+                }
                 .onAppear {
                     withAnimation(.linear(duration: 3).repeatForever(autoreverses: false)) {
                         angle = 360
@@ -1591,47 +1606,95 @@ struct PickedCapsuleStyle: ButtonStyle {
                 .padding(-1)
         }
 
-        /// 「点击取消选择」冒泡。深浅两套配色自动跟随系统（浅色 = 白底黑字，深色 = 深灰底白字）。
-        /// ⚠️ 不要用 `NSColor.toolTipColor` / `toolTipTextColor` —— 当前 SDK 里没有这两个成员。
-        @ViewBuilder
-        private var tipBubble: some View {
-            if tipVisible {
-                Text("点击取消选择")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(nsColor: .labelColor))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
-                    .fixedSize()
-                    .offset(y: -24)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-
         /// 悬停：外圈立刻出，冒泡延迟 0.5 秒后浮出；移开立刻收。
         private func handleHover(_ inside: Bool) {
             hovering = inside
             tipTask?.cancel()
+            let center = PickedTipCenter.shared
             if inside {
+                center.anchor = anchorFrame
                 let nanos = UInt64(Self.tipDelay * 1_000_000_000)
                 tipTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: nanos)
                     guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.12)) { tipVisible = true }
+                    withAnimation(.easeOut(duration: 0.12)) { center.visible = true }
                 }
             } else {
-                withAnimation(.easeOut(duration: 0.08)) { tipVisible = false }
+                withAnimation(.easeOut(duration: 0.08)) { center.visible = false }
             }
         }
+    }
+}
+
+/// 「已选」胶囊冒泡的**全局状态**：胶囊把自己在根坐标系里的位置报上来，
+/// 冒泡由根视图统一画（见 `PickedTipLayer`）—— 这样它不会被设备栏卡片的圆角裁剪
+/// 和滚动容器截断，永远浮在最外面。
+final class PickedTipCenter: ObservableObject {
+    static let shared = PickedTipCenter()
+    /// 冒泡是否显示
+    @Published var visible = false
+    /// 胶囊在 `appRoot` 坐标系里的位置
+    @Published var anchor: CGRect = .zero
+    /// 冒泡自身尺寸（根层量到后回填，用于贴边翻转 / 收拢）
+    @Published var bubbleSize: CGSize = .zero
+    private init() {}
+}
+
+/// 画在根视图最外层的冒泡。
+///
+/// - 默认浮在胶囊**正上方**、水平居中。
+/// - **贴到顶边就自动翻到胶囊下方**，左右也收拢在窗口内 ——
+///   所以它永远不会被任何框截断（窗口本身也裁不到它）。
+/// - 一直渲染（隐藏时只是透明度 0），这样尺寸能量到一次，贴边判断才准。
+private struct PickedTipLayer: View {
+    @ObservedObject private var tip = PickedTipCenter.shared
+
+    /// 冒泡与胶囊之间的间距
+    private static let gap: CGFloat = 6
+    /// 贴边时留的最小空隙
+    private static let margin: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = tip.bubbleSize.width
+            let h = tip.bubbleSize.height
+            // 水平：默认以胶囊中心对齐，收拢在窗口内
+            let rawX = tip.anchor.midX - w / 2
+            let x = min(max(rawX, Self.margin), max(geo.size.width - w - Self.margin, Self.margin))
+            // 垂直：默认在胶囊上方；上方放不下就翻到下方
+            // ⚠️ 必须写成表达式 —— ViewBuilder 里放 `var` + `if` 语句会报
+            // 「type '()' cannot conform to 'View'」。
+            let aboveY = tip.anchor.minY - Self.gap - h
+            let y = aboveY < Self.margin ? tip.anchor.maxY + Self.gap : aboveY
+
+            Text("点击取消选择")
+                .font(.system(size: 11))
+                .foregroundStyle(Color(nsColor: .labelColor))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
+                .fixedSize()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                    // ⚠️ 必须判变化再写回，否则每帧都触发一次 @Published → 反复重绘
+                    if abs(newSize.width - tip.bubbleSize.width) > 0.5
+                        || abs(newSize.height - tip.bubbleSize.height) > 0.5 {
+                        tip.bubbleSize = newSize
+                    }
+                }
+                .offset(x: x, y: y)
+                .opacity(tip.visible ? 1 : 0)
+                .animation(.easeOut(duration: 0.12), value: tip.visible)
+                .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
     }
 }
 
