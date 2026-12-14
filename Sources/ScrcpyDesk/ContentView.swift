@@ -817,17 +817,38 @@ struct ContentView: View {
                             Spacer(minLength: 0)
                         }
                     } else {
-                        HStack(spacing: 4) {
-                            Text(model.displayName(for: d))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 0)
-                            Text(verbatim: displayAddr(d.serial))   // 去掉冒号端口号
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .layoutPriority(1)      // IP 优先：名字吃掉剩余空间并截断
+                        // 无线（2026-12-15 用户定）：**默认都左对齐**（名字 + IP 紧挨着，一行放得下就这样）；
+                        // 只有一行放不下、要截断了，才退到「IP 右对齐 + 名字截断」。
+                        // 用 ViewThatFits：它按候选顺序量理想宽度，第一个放得下就用它，放不下才试下一个。
+                        // ⚠️ 候选 ① 里的两个 Text 必须 fixedSize（拿完整宽度去比），
+                        //    否则它自己就先被压缩了，永远判成「放得下」。
+                        let ip = displayAddr(d.serial)   // 去掉冒号端口号
+                        ViewThatFits(in: .horizontal) {
+                            // ① 放得下：名字 + IP 都完整显示，左对齐
+                            HStack(spacing: 4) {
+                                Text(model.displayName(for: d))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(verbatim: ip)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            // ② 放不下：IP 靠右优先（末位数字对齐），名字吃掉剩余空间并截断
+                            HStack(spacing: 4) {
+                                Text(model.displayName(for: d))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                                Text(verbatim: ip)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
                         }
                     }
                 } else {
