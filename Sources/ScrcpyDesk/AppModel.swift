@@ -120,6 +120,13 @@ struct Prefs: Codable {
 
 private enum Timeout {
     static let adbShort: TimeInterval = 2
+    /// **启动 / 退出清理专用**（kill-server / start-server）。
+    ///
+    /// ⚠️ 不能用 `adbShort`（2 秒）：2026-12-14 在 Windows 真机实测，启动时机器正忙，
+    /// kill-server 要 2.3 秒、start-server 要 5.3 秒 —— 2 秒会被截断。
+    /// mac 现在的预热稳定在 4.79 秒，这两步也正好卡在 2 秒边缘，机器再忙一点就会被截断。
+    /// 与 Windows 端 `ResetServer` / `ShutdownServer` 的 8 秒对齐。
+    static let adbStartup: TimeInterval = 8
     static let adbConnect: TimeInterval = 6
     static let adbDevices: TimeInterval = 5      // adb devices 基础查询，太短会被截断出脏数据
     static let adbProbe: TimeInterval = 3        // 识别阶段单台设备探测
@@ -1488,12 +1495,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard !self.healing else { return }
             var prefilled: [String]?
             if isInitial {
-                _ = Shell.run(self.adbBin, ["kill-server"], timeout: Timeout.adbShort)
-                // kill-server 偶尔杀不掉僵死的 server（实测会出现 5037 被占、之后所有 connect
-                // 报 "No route to host"）。这里补一道强制清理，只杀我们自己这个 adb 的 server 进程。
-                _ = Shell.run("/usr/bin/pkill", ["-f", self.adbBin + ".*server"], timeout: 2)
-                Thread.sleep(forTimeInterval: 0.3)
-                _ = Shell.run(self.adbBin, ["start-server"], timeout: Timeout.adbShort)
+                // ⚠️ **顺序是铁律**：kill → 强杀残留 → 等 5037 释放 → **最后才 start-server**。
+                // 必须以起服务收尾 —— 少了这一步，前面清理得再干净，启动后也没有服务可用。
+                // （Windows 端 2026-12-14 踩过「先起服务再强杀」的坑：查残留时查到的正是
+                //   自己刚起的那个，强杀把它杀了 → 启动结束时一个服务都没有 →
+                //   读设备列表白等满超时、connect 全失败 → 首扫 0 设备。）
+                self.resetServerAtStartup()
                 self.main { self.append("🚀 启动初始化，正在启动 adb server …") }
                 // TCP 扫所有网段（跳过已记录的僵尸 /24）
                 let prefixes = LocalNetwork.scanPrefixes(recordIP: self.record?.ip)
@@ -1719,7 +1726,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     /// 僵死的是**我们自己**的 adb server 时给用户看的一句话（2026-12-13 用户拟）。
-    /// 这种情况下用户重启 app 就能恢复（退出时 kill-server + pkill 自己那份）。
+    /// 这种情况下用户重启 app 就能恢复（退出时 kill-server + 按进程号强杀自己那份）。
     /// 自己的 server 出问题（自愈失败 / 投屏中不自愈 / 试满上限）—— 一律这句短文案。
     /// ⚠️ **自己的 server 绝不出长文案**（2026-12-13 用户定）：长文案是给「别人的 server」
     /// 准备的，那种情况 app 无权动手、才需要用户开终端。
@@ -3948,21 +3955,67 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 退出 app 前的彻底清理：停投屏 → 关 adb server（释放所有设备连接，不留后台进程）。
     /// 即使正在投屏也照样停掉——反正 app 要关了。
+    ///
+    /// 与 `resetServerAtStartup` 的区别只在最后一步：**退出只关不起**（退出就是要让它消失）。
     func shutdownAndKillServer() {
         stopScrcpy()
         // 给 scrcpy 一点时间退出，再关 server
         Thread.sleep(forTimeInterval: 0.3)
-        _ = Shell.run(adbBin, ["kill-server"], timeout: 2)
-        // 兜底：若 kill-server 没把进程干掉，强制结束 adb server 进程。
-        // 只杀我们自己这个 adb 的 server（路径相同才杀），避免波及 Android Studio 等其他工具。
-        // ⚠️ 原来这里用 `pkill -f "<adb路径>.*server"`，**macOS 上匹配不到 server 进程**
-        // （2026-12-13 实测：pkill 跑完进程还活着），这道兜底从来没生效过。
-        // 改用 lsof 查到的进程号直接 SIGKILL —— 按「进程实际加载的可执行文件」判定，不依赖 argv。
+        killServerAndResidue(tag: "退出")
+    }
+
+    /// **启动初始化专用**：把 adb server 重置成一个干净的新服务。
+    ///
+    /// 顺序：kill-server → 强杀残留 → 等 5037 释放 → **最后才 start-server**。
+    /// 每一步都写 `[清理]` 日志 —— 这条路以前一行日志都没有，出问题只能靠时间反推。
+    private func resetServerAtStartup() {
+        killServerAndResidue(tag: "清理")
+        // ⚠️ 必须以起服务收尾 —— 少了这一步，前面清理得再干净，启动后也没有服务可用。
+        let t = Date()
+        let r = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbStartup)
+        debugLog(String(format: "[清理] start-server 用时 %.2fs（status=%d）",
+                       Date().timeIntervalSince(t), r.status))
+    }
+
+    /// kill-server + 强杀残留 + 等 5037 释放（**不起服务**）。启动与退出共用。
+    ///
+    /// ⚠️ 强杀必须用 lsof 查到的进程号直接 SIGKILL，**不能用 `pkill -f "<adb路径>.*server"`** ——
+    /// macOS 上那个模式匹配不到 server 进程（2026-12-13 实测：pkill 跑完进程还活着），
+    /// 启动路径上这道兜底从来没生效过（退出路径早已改掉，启动路径这次一起改）。
+    /// 判定按「进程实际加载的可执行文件」而不是 argv，避免误伤 Android Studio 等其它工具。
+    private func killServerAndResidue(tag: String) {
+        let t0 = Date()
+        let r = Shell.run(adbBin, ["kill-server"], timeout: Timeout.adbStartup)
+        debugLog(String(format: "[%@] kill-server 用时 %.2fs（status=%d）",
+                       tag, Date().timeIntervalSince(t0), r.status))
+
+        // 兜底：kill-server 偶尔杀不掉僵死的 server（实测会出现 5037 被占、之后所有 connect
+        // 报 "No route to host"）。只杀我们自己这个 adb 的 server（路径相同才杀）。
+        let t1 = Date()
         if let owner = Self.port5037Owner(), owner.path == adbBin {
             kill(owner.pid, SIGKILL)
-            debugLog("[退出] kill-server 没杀干净，已强制结束 adb server 进程 \(owner.pid)")
+            debugLog(String(format: "[%@] 强杀残留 %.2fs → 已 SIGKILL 进程 %d",
+                           tag, Date().timeIntervalSince(t1), owner.pid))
         } else {
-            debugLog("[退出] 已关闭 adb server")
+            debugLog(String(format: "[%@] 查残留 %.2fs → 无残留（或不是我们的进程，不越界）",
+                           tag, Date().timeIntervalSince(t1)))
+        }
+
+        // 等 5037 释放。⚠️ **总预算看表算，不数次数** ——
+        // 数次数的话，单次 lsof 的 2 秒超时叠 10 次就是 20 多秒，远超「等 2 秒」的本意。
+        let t2 = Date()
+        let deadline = Date().addingTimeInterval(2)
+        var released = false
+        while Date() < deadline {
+            if !Self.port5037Listening() { released = true; break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        if !released && Self.port5037Listening() {
+            debugLog(String(format: "[%@] 等 5037 释放 %.2fs → 超时仍在占用（可能不是我们的进程，不越界）",
+                           tag, Date().timeIntervalSince(t2)))
+        } else {
+            debugLog(String(format: "[%@] 等 5037 释放 %.2fs → 已释放",
+                           tag, Date().timeIntervalSince(t2)))
         }
     }
 
