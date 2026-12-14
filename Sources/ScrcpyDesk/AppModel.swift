@@ -1206,6 +1206,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 留着它只会和标记对不上（投屏目标只认它，标记却是空的）。
         userSelectedSerial = ""
         targetSerial = ""
+        // 行序记忆表一并清空：重新探测 = 一切重来，按新一轮上屏顺序重新排
+        rowOrder.removeAll()
+        rowOrderNext = 0
         announcedKeys.removeAll()
         pendingUSBDevices = []
         pendingUnreachable = []
@@ -1628,7 +1631,50 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             merged.append(row)
         }
-        return merged
+        return stabilizeRowOrder(merged)
+    }
+
+    /// 行序记忆表：身份（SN）→ 这台设备**第一次出现在设备栏**时拿到的序号。
+    ///
+    /// 2026-12-14 用户定：设备一旦上屏就固定位置 —— 掉线、恢复都不许换位，
+    /// 界面上只是右侧状态变「离线」。原来掉线的设备会被补到末尾，恢复后也回不去原位
+    /// （行序恢复函数按"当前列表里的旧位置"排，而它掉线期间已经不在列表里了）。
+    ///
+    /// - 记忆表里没有的（真正的新设备，例如新插的纯 USB）→ 追加到最后。
+    /// - **重新探测 / 重置 App 时清空**（一切重来，按新一轮上屏顺序重新排）。
+    /// - 不落盘：重启 App 自然按当次扫描顺序排。
+    private var rowOrder: [String: Int] = [:]
+    private var rowOrderNext = 0
+
+    /// 行的身份：只认 SN。**不做任何"由地址反查 SN"的推断** ——
+    /// 只是把总参数里这条记录自己记着的 serial 读出来，
+    /// 好让「先用地址当身份、后学到真 SN」的同一台设备共用同一个序号。
+    private func rowIdentity(_ r: MergedDevice) -> String {
+        guard let d = r.wireless ?? r.usb ?? r.other else { return r.key }
+        let k = deviceKey(d)
+        if let st = presence[k], !st.serial.isEmpty { return st.serial }
+        return k
+    }
+
+    /// 给每一行分配（或读取）记忆序号，并按它稳定排序。
+    /// 只在设备栏真的上屏之后才会被调用（扫描 / 识别期间 mergedDevices 会提前返回）。
+    private func stabilizeRowOrder(_ rows: [MergedDevice]) -> [MergedDevice] {
+        for r in rows {
+            let id = rowIdentity(r)
+            if rowOrder[id] == nil {
+                rowOrder[id] = rowOrderNext
+                rowOrderNext += 1
+                debugLog("[行序] \(id) 首次上屏，序号 \(rowOrder[id] ?? -1)")
+            }
+        }
+        return rows.enumerated()
+            .sorted { a, b in
+                let ra = rowOrder[rowIdentity(a.element)] ?? Int.max
+                let rb = rowOrder[rowIdentity(b.element)] ?? Int.max
+                if ra != rb { return ra < rb }
+                return a.offset < b.offset
+            }
+            .map { $0.element }
     }
 
     /// 「连接」可用：还没连上、有记录可连、且没在忙/投屏
@@ -2480,6 +2526,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         mdnsSerials = []
         devices = []
         presence.removeAll()     // 总状态同步清空
+        rowOrder.removeAll()     // 行序记忆也归零（重置 = 从零开始）
+        rowOrderNext = 0
         prevPresence = [:]       // 上一轮的底也归零（重置 = 从零开始，不能再恢复出旧行）
         prevAlias = [:]
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
@@ -2705,6 +2753,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 「最后选的那台」跟着清：标记已经随总参数一起没了，留着只会对不上
         userSelectedSerial = ""
         targetSerial = ""
+        // 行序记忆表一并清空：扫描 = 一切重来，按新一轮上屏顺序重新排
+        rowOrder.removeAll()
+        rowOrderNext = 0
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
