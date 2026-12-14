@@ -107,8 +107,9 @@
 - **数字全部放完之后直接进 1.25 秒停留期，不再额外等最后一拍的半秒**
   （2026-12-13 明确）：最后一个数字会在停留期里显示满 1.25 秒，比原来还长。
   停留结束才切「正在识别 N 台设备」。
-- **Windows 端目前未同步显示计数分离**（仍是开场直接显示真实台数）；
-  「扫到端口但连不上」的提示两端已一致。
+- **两端已同步**（2026-12-14）：Windows 端同样做了显示计数分离
+  （`scanShownCount` + `kickShownTicker`，半秒一拍追上去）。
+  「扫到端口但连不上」的提示两端也已一致。
 
 ---
 
@@ -211,25 +212,13 @@ hasUSB:  true→false 且 hasWifi 仍 true → 🔌 xxx 的 USB 已断开，已�
 
 ---
 
-## 二·补三、后台有一个 mDNS 监听器（Android 11+ 组播探测）
+## 二·补三、mDNS 已彻底删除（2026-12-14 用户定）
 
-**代码里常驻一个 mDNS 监听器**，用于监听 Android 11+「无线调试」发出的
-`_adb-tls-connect._tcp` 组播广播，能拿到设备的 **SN 和设备名**。
+**代码里没有任何 mDNS 相关实现** —— `MDNSProbe.swift` 与全部引用已在 `d964ba0` 删掉。
 
-### 当前状态
-
-- **它在后台默默运行，只把结果存进 `mdnsSerials`，不参与任何判断。**
-- **⛔ 不要在显式 log 里输出它**（例如「🔎 mDNS 发现 N 台 adb 设备」这类）——
-  对用户没有意义，属于开发者向信息；真要记录就写隐式 log。
-
-### 将来可用的方向
-
-- **加速发现**：先连 mDNS 报上来的地址，命中就不必扫全段（能省 1-2 秒）
-- **交叉校验**：mDNS 说有设备但扫描没找到，可能是端口/网络问题
-
-### 注意
-
-- **只有 Android 11+ 且开启「无线调试」的设备才会广播**，老设备完全收不到，不能依赖它做发现。
+- **⛔ 不要再提议恢复 mDNS**（用户明确：「太麻烦了……完全删除 mdns，只用 adb」）。
+- 设备发现只靠两条：① 主动扫本机 /24 的 5555 端口；② 2 秒一轮的轮询 +
+  「纯 USB 设备掉线后主动扫网段复活」。
 
 ---
 
@@ -285,8 +274,9 @@ hasUSB:  true→false 且 hasWifi 仍 true → 🔌 xxx 的 USB 已断开，已�
 
 - **IP 的唯一用途：投屏连接（`adb connect <ip>:5555`）。**
 - **禁止**：`lastIP == ip`、`presence[ip]` 这类"用 IP 核对设备身份"的写法。
-- **允许**：把 `ip:port` 归一化成 SN 的那一步（`snOf` / `deviceKey` 内部按 IP 反查 SN）——
-  那是"从地址找设备"，不是"核对身份"。
+- **允许**：把 `ip:port` 归一化成 SN 的那一步（`snOf` / `deviceKey`）——
+  但它**只查 `serialAlias` 映射**，查不到就暂时用地址本身，
+  **⛔ 绝不按 IP 反查**。那是"从地址找设备"，不是"核对身份"。
 
 **踩过的坑**：同一台设备同时存在 `SN` 和 `旧 ip:port` 两个 key，按 IP 兜底会导致
 同一台机器显示两行（一在线一离线）、误报掉线、图标类型错乱。
@@ -406,8 +396,7 @@ mac 三处滚动条（左栏 / 右栏 / 日志框）**共用 `ThinScroll` 一个
 VStack(spacing: 0) {
     toolbar                    ← 吸顶（布局兄弟，天然成立）
     ThinScroll { deviceGroup; qualityGroup; runGroup; logGroup }   ← 只有这四组在滚
-    Color.clear.frame(height: rightPadBottom)   ← 底部吸底留白，15pt
-        .overlay(alignment: .top) { 投影 }       ← 内容溢出视口才出现
+    Color.clear.frame(height: rightPadBottom)   ← 底部吸底留白，15pt，**纯留白无任何装饰**
 }
 ```
 
@@ -420,29 +409,27 @@ VStack(spacing: 0) {
 - ⛔ **内容里的 `.padding(.bottom)` 必须保持 0**，别把 15 挪回去 —— 挪回去就等于
   底部留白有两份，≤3 行会凭空多出 15pt。
 - `fixedLogHeight` 相应**不减 `rightPadBottom`**（视口本身已经不含它了）。
-- **底部只有纯留白，没有任何边线 / 投影**（2026-12-13 用户定，与 Windows 对齐）：
+- **底部只有纯留白，没有任何边线 / 投影**（2026-12-13 用户定，两端一致）：
   - Windows 端是 `.app` 的 `padding-bottom: 15px` 天然留白，同样不带线。
   - mac 试过朝上的投影（0.10 / 0.16 / 0.20 三组参数），用户始终觉得怪 ——
     **光源方向与工具栏朝下的吸顶投影矛盾**；也试过 1pt `Theme.hairline` 实线，
     最终都去掉：**两端一致比装饰重要**。
-  - ⛔ 别再给底部加任何线或阴影。`bottomStuck` / `rightContent` 已随之删光
-    （它们只服务于投影/边线，留着就是死代码）。
+  - ⛔ 别再给底部加任何线或阴影。**`bottomStuck` 已随之删光**
+    （它只服务于底部投影/边线，留着就是死代码）。
+  - ⚠️ **`rightContent` 坐标系还在用，别一起删** —— 它是量「日志框顶部在滚动内容里的位置」
+    用的（见上面「五·补」第 3 条），和底部投影无关。
 - **两端数值一致**：win `padding-bottom: 15px` / mac `rightPadBottom = 15pt`。
-- **吸顶那条投影保持不变**（3pt / blur 2 / 0.10 / `y: +2`）—— 只有 mac 有，win 是 `.stuck` box-shadow。
-- **两头的投影都会消失**（2026-12-13 用户要求，已修正）：
-  投影的物理含义是「**有内容被压在下面**」，所以：
+- **吸顶投影**（3pt / blur 2 / 0.10 / `y: +2`）—— 只有 mac 有，win 是 `.stuck` box-shadow。
+  它的物理含义是「**有内容被压在工具栏下面**」，所以：
   - 滚到最顶（`offset = 0`）→ 没有内容压在工具栏下 → 吸顶投影消失
-  - 滚到最底（`offset = maxScroll`）→ 内容底边 == 容器底边，日志框底边框完整露出来，
-    没有任何东西被裁 → 吸底投影消失
-  - 中间过程两条都在 —— 与 `position: sticky` 常见的效果一致。
-  ⛔ **第一版写错过**：只判了「内容溢出视口」，没判滚动位置，导致滚到底投影还在。
-- 判断条件（两条**结构对称**，但表达式不同，别互相抄）：
-  ```swift
-  toolbarStuck = 行数 > scrollRows && scrollOffset > 0.5                    // 没滚到最顶
-  bottomStuck  = rightContent > rightViewport + 1                           // 需要滚动
-               && scrollOffset < (rightContent - rightViewport) - 0.5        // 且没滚到最底
-  ```
-- ⛔ Windows 端**未同步**（用户明确这次只做 mac）。
+  - 滚起来 → 投影出现
+  - ⛔ **第一版写错过**：只判了「内容溢出视口」，没判滚动位置，导致不滚的时候投影也在。
+  - 判断条件：
+    ```swift
+    toolbarStuck = 行数 > scrollRows && rightScrollOffset > 0.5   // 没滚到最顶
+    ```
+- **两端都已同步**：win 是 `.toolbar.stuck`（`scrollTop > 0` 才加类），
+  mac 是上面的 `toolbarStuck`；两端都是「滚起来才出现、滚回最顶消失」。
 
 ---
 
