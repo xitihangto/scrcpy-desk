@@ -2499,6 +2499,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
+    /// 判掉线前对 USB 总线做一次**当场复核**。
+    ///
+    /// ⚠️ 2026-12-14 22:45:01 实测踩到：手机重新枚举 USB 的那一瞬间，设备会短暂**从总线上也消失**，
+    /// 这时和「真的拔线」在探测上一模一样 —— 单问一次必然误判成掉线。
+    /// 所以最多问 3 次、每次隔 0.3 秒；任何一次「在」都算握手。
+    /// 真拔线时三次都不在 → 照常判掉线，只多花 0.6 秒。
+    /// ⛔ 这不是「握手时间窗口」：不设秒数，只是当场多看两眼。
+    private func onBusWithRecheck(_ sn: String) -> Bool {
+        for attempt in 1...3 {
+            if USBProbe.isOnBus(serial: sn) { return true }
+            if attempt < 3 { Thread.sleep(forTimeInterval: 0.3) }
+        }
+        debugLog("[总参数] \(sn) 总线复核 3 次都不在 → 按真拔线处理")
+        return false
+    }
+
     /// 轮询里调用：对"还没探测过"的 USB 设备读一次 wlan0。
     /// 读到 IP 说明它开了 WiFi → 走一次 tcpip + connect 把它接上；
     /// 读不到说明没开，什么都不做（下轮再看）。探测成功的设备记进 usbWifiProbed，不再重复。
@@ -2613,10 +2629,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // ③ USB 设备整条从 adb 里不见了：问系统总线。
                 //    总线上还在 → 手机只是在重新握手，**不判掉线**（用户定：持续握手就持续在线）；
                 //    总线上没了 → 真的拔线了，照常判掉线。
-                //    ⛔ 不设任何时间窗口 —— 真拔线时总线探测当场就能区分，不靠猜秒数。
+                //    ⚠️ 22:45:01 实测踩到：手机**重新枚举 USB 的那一瞬间**，设备会短暂从总线上也消失，
+                //    跟真拔线在探测上一模一样。所以判掉线前当场复核几次（见 onBusWithRecheck）——
+                //    这是「当场复核」，不是握手时间窗口：真拔线时三次都不在，照常判掉线。
                 let sn = !st.serial.isEmpty ? st.serial : key
                 if (st.hasUSB || !key.contains(":")) && !sn.contains(":"),
-                   USBProbe.isOnBus(serial: sn) {
+                   onBusWithRecheck(sn) {
                     st.isOnline = true
                     st.hasUSB = true
                     presence[key] = st
