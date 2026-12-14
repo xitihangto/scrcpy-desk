@@ -847,9 +847,9 @@ struct ContentView: View {
     /// 光源在左上角 → 胶囊内阴影、圆点投影都落在右下。
     ///
     /// 几何（2026-12-15 用户定）：
-    /// · 胶囊宽 = **两个圆的直径**（trackW = 2 × knob），所以每一侧正好容得下一个圆；
+    /// · 胶囊宽 = 两个圆的直径 **再多 6px**（trackW = 2 × knob + 6）；
     /// · 圆停在最边上时，距胶囊左右边缘**各留 1px**（inset = 1）；
-    /// · 图标与圆心**用同一个偏移量**，保证图标正好在圆内居中。
+    /// · 图标与圆心**用同一个偏移量**（travel），所以胶囊再宽图标也照样在圆内居中。
     private struct LinkModeSwitch: View {
         let mode: LinkMode
         let action: () -> Void
@@ -857,7 +857,7 @@ struct ContentView: View {
 
         private let knob: CGFloat = 20
         private let inset: CGFloat = 1          // 圆距胶囊左右边缘的间距
-        private var trackW: CGFloat { knob * 2 }  // 胶囊宽 = 两个圆的直径
+        private var trackW: CGFloat { knob * 2 + 6 }
         private let trackH: CGFloat = 24
         /// 圆心离胶囊中心的距离：半个胶囊宽 − 半个圆 − 1px 边距
         private var travel: CGFloat { trackW / 2 - knob / 2 - inset }
