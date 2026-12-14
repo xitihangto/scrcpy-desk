@@ -582,6 +582,8 @@ final class AppModel: ObservableObject {
                     return
                 }
                 self.debugLog("[自动重连] \(addr) 成功，SN 核对通过")
+                // 映射当场固化（不等主线程）
+                self.pinAlias(sn: got, addr: addr)
                 // ⚠️ 2026-12-14 修：连上并核对通过后**当场标回在线**，
                 //    不能再干等下一轮轮询 —— 原来"下一轮轮询会认出来"的前提
                 //    在「地址→SN 没固化」时不成立，结果是每秒重连一次空转。
@@ -2002,19 +2004,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             let meta = self.fetchMeta(serial: usb.serial)
             let rec = DeviceRecord(ip: ip, port: 5555, model: meta.model)
+            // ⚠️ 固化「无线地址 → SN」必须**当场**生效（2026-12-14 修）：
+            //    切无线之后轮询马上会看到无线地址；没有这条映射，
+            //    同一台设备就会裂成两条记录 —— 序列号那条被判离线、
+            //    地址那条是全新的空记录，名字退化成型号代号（ABR-AL00）。
+            //    这是合法途径：SN 是刚从这台设备读到的，不是由 IP 反查。
+            self.pinAlias(sn: meta.sn, addr: "\(ip):5555")
             self.main {
                 self.record = rec
                 self.saveRecord(rec)
                 self.rememberMeta(meta, serial: usb.serial, ip: ip)
-                // ⚠️ 固化「无线地址 → SN」（2026-12-14 修）：
-                //    切无线之后，轮询看到的是无线地址；没有这条映射，
-                //    同一台设备就会裂成两条记录 —— 序列号那条被判离线、
-                //    地址那条是全新的空记录，名字退化成型号代号（ABR-AL00）。
-                //    这是合法途径：SN 是刚从这台设备读到的，不是由 IP 反查。
-                if !meta.sn.isEmpty {
-                    self.serialAlias["\(ip):5555"] = meta.sn
-                    self.debugLog("[身份] 固化地址→SN：\(ip):5555 → \(meta.sn)")
-                }
             }
             let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
             self.append("📝 已记录 \(ip)（\(shown)）")
@@ -2223,10 +2222,31 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             main { self.append("📶 检测到 \(self.displayName(for: d)) 已连接 WiFi(\(ip))，切换到无线…") }
             _ = Shell.run(adbBin, ["-s", d.serial, "tcpip", "\(port)"], timeout: Timeout.adbConnect)
             Thread.sleep(forTimeInterval: 1.2)
-            let ok = Shell.run(adbBin, ["connect", "\(ip):\(port)"], timeout: Timeout.adbConnect)
-            debugLog("[USB检测] connect \(ip):\(port) → \(ok.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let addr = "\(ip):\(port)"
+            let ok = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbConnect)
+            debugLog("[USB检测] connect \(addr) → \(ok.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            // ⚠️ 2026-12-14 修：映射必须**当场**固化（不等主线程）——
+            //    下一轮轮询马上会看到这条无线地址，映射晚一步，
+            //    就会用「地址」当身份新建一条空记录：名字退化成型号代号（ABR-AL00）、
+            //    设备栏多出一行、位置也跟着变。
+            //    SN 是这台 USB 设备自己的序列号（key / st.serial），不是由 IP 反查。
+            let sn = !st.serial.isEmpty ? st.serial : key
+            pinAlias(sn: sn, addr: addr)
+            main { self.markWifiOnline(sn: sn, addr: addr) }
             main { self.refresh() }
             return
+        }
+    }
+
+    /// 只固化「地址 → SN」映射，不动总参数。**可以在任意线程调用** ——
+    /// 映射必须当场生效：轮询马上会看到这条无线地址，晚一步就会裂出一行空记录。
+    ///
+    /// ⛔ 映射只在「连接设备并读到序列号」时写入，绝不由 IP 反查序列号。
+    private func pinAlias(sn: String, addr: String) {
+        guard !sn.isEmpty, !addr.isEmpty else { return }
+        if serialAlias[addr] != sn {
+            serialAlias[addr] = sn
+            debugLog("[身份] 固化地址→SN：\(addr) → \(sn)")
         }
     }
 
@@ -2331,6 +2351,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
         let ok = tryAdbConnect("\(ip):5555")
         if !ok { fallbackToUSB(reason: "无线连接 \(ip) 失败") }
+        // 映射当场固化（不等主线程），否则下一轮轮询会先用地址当身份建一条空记录
+        pinAlias(sn: sn.isEmpty ? usbSerial : sn, addr: "\(ip):5555")
         main {
             if ok {
                 self.wiredFallback = false
@@ -2418,6 +2440,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if ok {
                 let meta = self.fetchMeta(serial: addr)
                 model = meta.model
+                self.pinAlias(sn: meta.sn, addr: addr)
                 self.main {
                     self.rememberMeta(meta, serial: addr, ip: ip)
                     // 连上后当场把总参数标回在线，并合并掉可能已经裂出来的地址记录
