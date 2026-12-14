@@ -985,7 +985,20 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 break
             }
 
-            let rawList = Self.adbDevices(self.adbBin)
+            // ⚠️ **读取失败必须跳过本轮，不能当成「没有设备」**（2026-12-14 与 win 对齐）：
+            // 原来用的 `adbDevices` 失败时返回**空数组**，轮询分不清「真的没有设备」和
+            // 「读取失败了」—— 两者都是空数组 → 照常走「设备全离线」→ **选择被清掉**。
+            // 真机实测（21:37:09 别人的 server 僵死）：
+            //   探测判「服务没起」→ 继续跑 adb devices → 端口已被假服务占住 → 读到空
+            //   → 两台判离线 → 手选那台的选择被清空；两秒后确诊僵死，快照只拍到空的。
+            // win 那边 `refreshDevices` 有 `err != nil → return`，设备栏保持上一帧、选择不动。
+            // 这里改用早就备好的 `adbDevicesFull`（2026-12-13 用户要求先备着，一直没人调用）。
+            let res = Self.adbDevicesFull(self.adbBin)
+            guard res.ok else {
+                self.debugLog("[轮询] adb devices 读取失败（timedOut=\(res.timedOut)），本轮跳过，设备栏保持上一帧")
+                return
+            }
+            let rawList = res.devices
             self.debugLog("[轮询] adb devices → " + (rawList.isEmpty ? "(空)" :
                 rawList.map { "\($0.serial)=\($0.state)" }.joined(separator: ", ")))
             // 疑似僵尸：出现在 adb 里、但不属于本机任何网段
