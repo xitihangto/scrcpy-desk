@@ -1292,13 +1292,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// presence 里这台设备是否已经有可用的名字（brand / market / name 任一非空）。
+    /// presence 里这台设备是否**真的识别过**（brand / market 任一非空）。
+    ///
+    /// ⚠️ **不能认 `name` 字段**（2026-12-14 踩到，第一版就是错在这里）：
+    /// `seedPresence` 在轮询里会给没识别的设备先塞一个名字 —— 它拿不到品牌和市场名，
+    /// 就退化成 `adb devices -l` 的 model 字段，也就是 `ABR-AL00` 这种型号代号。
+    /// 那个名字**正是我们要修的退化结果**，认它等于「拿 bug 当判据」，永远判定为「已识别」。
+    ///
+    /// `brand` / `market` 只有 `rememberMeta`（读 getprop）才会写，`seedPresence` 不碰它们 ——
+    /// 所以「brand 或 market 非空」才等于真的识别过。
     ///
     /// ⚠️ 只查「身份 key」那条记录，不做地址反查 —— 设备身份只认 SN。
     private func presenceHasName(for dev: Device) -> Bool {
         let key = deviceKey(dev)
         guard let st = presence[key] ?? presence[dev.serial] else { return false }
-        return !st.name.isEmpty || !st.market.isEmpty || !st.brand.isEmpty
+        return !st.brand.isEmpty || !st.market.isEmpty
     }
 
     private var lastPruneAt = Date.distantPast
