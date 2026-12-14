@@ -214,7 +214,6 @@ final class AppModel: ObservableObject {
     @Published var warmingUp = true
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
-    @Published var mdnsSerials: [String] = [] // mDNS 发现到的 adb 序列号
     @Published var wakeHint = false           // 设备失联/端口不通 → 很可能息屏了
     /// wakeHint 为 true 时界面底部那句提示的正文（按设备类型说话，见 unreachableTexts）
     private var wakeHintText = ""
@@ -302,7 +301,6 @@ final class AppModel: ObservableObject {
         ].prefix(fakeUSBCount))
     }
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
-    private let mdns = MDNSProbe()
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
     private var serialAlias: [String: String] = [:]
     /// 重新探测/扫描**清空 presence 之前**留下的底：这一轮「扫到端口但读不到 SN」的地址，
@@ -464,14 +462,6 @@ final class AppModel: ObservableObject {
             applyDemo()
             return
         }
-        mdns.onChange = { [weak self] serials in
-            DispatchQueue.main.async {
-                self?.mdnsSerials = serials
-                // mDNS 结果只存进 mdnsSerials 备用，不往显式 log 里输出（开发者向信息）
-                if !serials.isEmpty { self?.debugLog("[mDNS] 发现 \(serials.count) 台：\(serials.joined(separator: ", "))") }
-            }
-        }
-        mdns.start()
         guard ready else {
             hint = "未找到 scrcpy 组件，请先运行 scripts/fetch-scrcpy.sh"
             return
@@ -488,7 +478,6 @@ final class AppModel: ObservableObject {
                 self.userSelectedSerial = ""
                 self.targetSerial = ""
                 self.autoDetectedUSB = ""
-                self.mdnsSerials = []
                 self.wiredFallback = false
                 try? FileManager.default.removeItem(at: Paths.deviceFile)
             }
@@ -2569,7 +2558,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         targetSerial = ""
         userSelectedSerial = ""
         autoDetectedUSB = ""
-        mdnsSerials = []
         devices = []
         presence.removeAll()     // 总状态同步清空
         rowOrder.removeAll()     // 行序记忆也归零（重置 = 从零开始）
