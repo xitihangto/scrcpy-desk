@@ -1545,9 +1545,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
 
         // 补上「已离线但仍在总参数里」的设备行：设备栏只增不减，掉线不能消失，只是状态变离线。
-        // ⛔ 但扫描 / 识别期间绝不显示（固定流程：设备栏只在上屏那一刻出现），
+        // ⛔ 但探测期间绝不显示（固定流程：设备栏只在上屏那一刻出现），
         //    否则会出现"还在扫描，设备栏已经有离线设备"的错位。
-        guard !redetecting, !identifying, !progressFilling else { return rows }
+        // ⚠️ 2026-12-14：原来这里漏了 `scanRunning`，与掉线对账那处不一致 —— 统一走 isProbing。
+        guard !isProbing else { return rows }
         // 查重要按 SN，不能只看 key —— 同一台设备可能同时存在
         // "SN 作为 key 的在线行" 和 "ip:port 作为 key 的旧离线行"，按 key 比会重复显示。
         var onlineSNs = Set<String>()
@@ -1634,6 +1635,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             merged.append(row)
         }
         return stabilizeRowOrder(merged)
+    }
+
+    /// 「探测流程正在进行中」—— 扫描 / 补满进度 / 识别 / 重新探测任一阶段。
+    ///
+    /// 2026-12-14 用户定：两端必须用**同一套**判断条件（win 对应 `probingLocked()`）。
+    /// 以前散落在多处各写各的（设备栏补离线行、掉线对账、行序分配），改一边就会漏另一边 ——
+    /// 这正是这几天反复返工的来源。现在统一从这里取。
+    private var isProbing: Bool {
+        scanRunning || redetecting || identifying || progressFilling
     }
 
     /// 行序记忆表：身份（SN）→ 这台设备**第一次出现在设备栏**时拿到的序号。
@@ -1851,8 +1861,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 这里不主动去问 adb —— 主动问会和轮询打架。
     private func reconcileUserPick() {
         guard !userSelectedSerial.isEmpty else { return }
-        // 扫描 / 识别 / 重新探测期间总参数正在重建，这时的"查不到"不算掉线
-        guard !scanRunning, !redetecting, !identifying, !progressFilling else { return }
+        // 探测期间总参数正在重建，这时的"查不到"不算掉线
+        guard !isProbing else { return }
         let key = userSelectedSerial
         // 记录还在且仍在线 → 没事（presence 是唯一真相源）
         if let st = presence[key], st.isOnline { return }
