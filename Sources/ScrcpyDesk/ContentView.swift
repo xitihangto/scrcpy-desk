@@ -1528,8 +1528,17 @@ struct PickedCapsuleStyle: ButtonStyle {
         @State private var hovering = false        // 鼠标悬停：外圈向外扩 1px
 
         var body: some View {
+            // 文字：平时「已选」，悬停时变「取消」（2026-12-14 用户定）。
+            // 两个字都是两字宽，切换时胶囊宽度不变，不会跳动。
+            // 原 label 保留但透明（仍是可访问性上的按钮名），可见文字由下面的 overlay 负责。
             configuration.label
                 .font(.system(size: 11.5, weight: .semibold))
+                .opacity(0)
+                .overlay(
+                    Text(hovering ? "取消" : "已选")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.black.opacity(0.80))
+                )
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .foregroundStyle(Color.black.opacity(0.80))
@@ -1554,8 +1563,9 @@ struct PickedCapsuleStyle: ButtonStyle {
                         )
                 )
                 .overlay(
-                    // 悬停时在彩色边框**外面**再套一圈 1px —— 唯一的「可以点」提示，
-                    // 其余外观（文字、底色、彩边）一律不动。
+                    // 悬停时在彩色边框**外面**再套一圈 1px。
+                    // 悬停提示 = 外圈 + 文字变「取消」（2026-12-14 用户定）；
+                    // 底色与彩边一律不动。
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(Color.black.opacity(hovering ? 0.30 : 0), lineWidth: 1)
                         .padding(-1)

@@ -316,6 +316,10 @@ final class AppModel: ObservableObject {
     private var lastKnownIsTV: [String: Bool] = [:]
     /// 本轮扫描里「端口通但 adb 连不上 / 读不到 SN」的地址，供收尾提示用。
     private var pendingUnreachable: [String] = []
+    /// 轮询里已经核对过序列号的无线地址（2026-12-14 用户定的功能进化）。
+    /// 核对过一次就够了：认出来就固化映射，没认出来也记一笔，别每 2 秒重读一遍。
+    /// 扫描 / 重新探测 / 重置 App 时清空。
+    private var snVerifiedAddrs: Set<String> = []
     /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
     /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
     private var zombiePrefixes: Set<String> = []
@@ -852,6 +856,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.debugLog("[僵尸残留] adb 里出现非本机网段设备：\(d.serial)=\(d.state)（本机网段：\(myPrefixes.sorted().joined(separator: ","))）")
                 }
             }
+            // 纯 USB 识别的设备掉线后，用 WiFi 形式重新上线（2026-12-14 用户定的功能进化）。
+            // 背景：纯 USB 设备从没走过 WiFi，总参数里没有它的 IP，
+            //   ① 自动重连要求「记着 IP」，永远轮不到它；
+            //   ② 就算 adb 里出现了它的无线地址，轮询也会当成「不认识的新设备」丢掉。
+            // 做法：轮询看到不认识的无线地址时，读一次它的序列号，
+            //   序列号对得上总参数里某台**已认识但当前不在场**的设备 → 就是它，认下来。
+            // ⛔ 这是「连上设备读到序列号再核对」，不是由 IP 反查身份 —— 完全合法。
+            // 负担：只在出现「不认识的无线地址」时读一次，且每个地址只核对一次。
+            self.adoptWirelessBySN(rawList)
+
             // C 规则：非扫描时段设备栏绝不新增行，只有 USB 插入可以。
             // 认不出来的新地址直接丢掉（要发现新设备请点「重新探测」）。
             let known = rawList.filter { d in
@@ -894,6 +908,58 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.updateHint()
                 self.autoUSBIfNeeded()
             }
+        }
+    }
+
+    /// 纯 USB 识别的设备掉线后，让它用 WiFi 形式重新上线（2026-12-14 用户定的功能进化）。
+    ///
+    /// **为什么需要**：纯 USB 设备从没走过 WiFi，总参数里没有它的 IP。
+    ///   ① 自动重连要求「记着 IP」→ 永远轮不到它；
+    ///   ② 就算 adb 里出现了它的无线地址，轮询也会当成「不认识的新设备」丢掉。
+    /// 结果：这台设备一旦拔线，就再也回不来了（除非重新探测）。
+    ///
+    /// **做法**：轮询看到**不认识**的无线地址时，读一次它的序列号；
+    /// 序列号对得上总参数里某台已认识、但当前不在场的设备 → 就是它，认下来并固化映射。
+    ///
+    /// ⛔ 这是「连上设备读到序列号再核对」，**不是由 IP 反查身份** —— 完全合法途径。
+    /// ⛔ 认不出来的地址**什么都不做**（不删映射、不断开）—— 那是别人的设备或别的 app 的连接。
+    ///
+    /// **负担**：只在出现「不认识的无线地址」时读一次；每个地址整个会话只核对一次
+    /// （记在 snVerifiedAddrs 里），不会每 2 秒重读。
+    ///
+    /// 必须在 adbQueue 里调用（要跑 adb 命令）。
+    private func adoptWirelessBySN(_ list: [Device]) {
+        // 只挑「无线的、当前在线的、我们还不认识的、且没核对过」的地址
+        let candidates = list.filter { d in
+            guard !d.isUSB, d.online, d.serial.contains(":") else { return false }
+            guard !snVerifiedAddrs.contains(d.serial) else { return false }
+            let key = deviceKey(d)
+            return !isKnownSerial(key, usb: false) && !isKnownSerial(d.serial, usb: false)
+        }
+        guard !candidates.isEmpty else { return }
+
+        for d in candidates {
+            let addr = d.serial
+            snVerifiedAddrs.insert(addr)   // 无论结果如何都记一笔，别每轮重读
+            let meta = fetchMeta(serial: addr)
+            let got = meta.sn
+            guard !got.isEmpty else {
+                debugLog("[WiFi认领] \(addr) 读不到序列号，本轮不认领（保留原状，不断开）")
+                continue
+            }
+            // 序列号必须对得上总参数里某台设备，且那台**当前不在场**
+            guard let st = presence[got] else {
+                debugLog("[WiFi认领] \(addr) 的序列号 \(got) 不在总参数里 → 是别的设备，不认领")
+                continue
+            }
+            if st.isOnline {
+                // 这台此刻在线（多半是同台的另一条链路），交给既有逻辑处理，不抢
+                debugLog("[WiFi认领] \(addr) 的序列号 \(got) 当前在线，不认领")
+                continue
+            }
+            debugLog("[WiFi认领] \(addr) 的序列号 \(got) 与已认识但离线的设备一致 → 认领，用 WiFi 重新上线")
+            pinAlias(sn: got, addr: addr)
+            main { self.markWifiOnline(sn: got, addr: addr) }
         }
     }
 
@@ -1212,6 +1278,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowOrder.removeAll()
         rowOrderNext = 0
         announcedKeys.removeAll()
+        snVerifiedAddrs.removeAll()   // 新一轮探测：已核对过的地址重新核对
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
@@ -2510,6 +2577,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         prevPresence = [:]       // 上一轮的底也归零（重置 = 从零开始，不能再恢复出旧行）
         prevAlias = [:]
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
+        snVerifiedAddrs.removeAll() // 已核对过的地址也归零（重置 = 从零开始）
         pendingUnreachable = []
         pendingVerified = []
         wiredFallback = false
@@ -2734,6 +2802,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 行序记忆表一并清空：扫描 = 一切重来，按新一轮上屏顺序重新排
         rowOrder.removeAll()
         rowOrderNext = 0
+        snVerifiedAddrs.removeAll()   // 新一轮扫描：已核对过的地址重新核对
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
