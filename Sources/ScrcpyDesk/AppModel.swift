@@ -60,6 +60,29 @@ struct Device: Identifiable, Hashable {
     var label: String { model.isEmpty ? serial : model }
 }
 
+/// 2 号卡开关的两档：USB 有线 / WiFi 无线（2026-12-15 用户定）。
+enum LinkMode {
+    case usb, wifi
+    var label: String { self == .usb ? "USB" : "无线" }
+}
+
+/// 当前选中设备支持哪几种投屏方式（2 号卡第二行文案用）。
+enum LinkSupport {
+    case none        // 还没选设备
+    case usbOnly     // 只有 USB
+    case wifiOnly    // 只有 WiFi
+    case both        // 两条链路都在
+
+    var label: String {
+        switch self {
+        case .none: return ""
+        case .usbOnly: return "USB"
+        case .wifiOnly: return "WIFI"
+        case .both: return "USB/WIFI"
+        }
+    }
+}
+
 /// 与 scw.sh 的 device.json 同构
 struct DeviceRecord: Codable {
     var ip: String
@@ -184,6 +207,14 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var running = false
     @Published var mirroringOverUSB = false       // 本次投屏走的是有线还是无线
+
+    /// 2 号卡「投屏方式」开关（2026-12-15 用户定的改版）。
+    /// **默认无线、且不落盘** —— 每次开 app 都从无线起步（本 app 以无线投屏为初衷）。
+    @Published var linkMode: LinkMode = .wifi
+    /// 点开关但该设备只支持另一种方式时，从 app 顶部下沉的提示（1 秒后自动消失）。
+    @Published var linkTip: String? = nil
+    private var linkTipWork: DispatchWorkItem?
+
     /// 手机当前的 USB 用途，例如 "ptp,adb,hdb"（传照片）、"mtp,adb"（传文件）、"hdb"（仅充电）
     @Published var usbConfig = ""
     private var lastUSBConfigAt = Date.distantPast
@@ -1104,6 +1135,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.refreshDiscoveredStates(list)
                 // 手选那台掉线了就在这里取消选择 —— 掉线判定只认轮询
                 self.reconcileUserPick()
+                // 设备只支持一种投屏方式时，把 2 号卡开关自动拨到那一档
+                self.syncLinkMode()
                 self.updateHint()
                 self.autoUSBIfNeeded()
             }
@@ -2305,11 +2338,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///    手选那台不在了，就老老实实回到无人被选中的状态。
     var activeSerial: String? {
         // ① 只认「用户最后选的那台」：标记（isPicked）与 userSelectedSerial 必须同时成立。
-        //    双在线时同一台机器有两条链路，优先返回**无线那条**（与 1 号卡的 primary 一致），
-        //    否则返回哪条取决于 devices 的遍历顺序，界面会不稳定。
-        var pickedWireless: String?
-        var pickedAny: String?
-        var onlineSerials: [String] = []
+        //    双在线时同一台机器有两条链路，**按 2 号卡开关选**（2026-12-15 用户定）：
+        //    开关拨在无线就返回无线那条、拨在 USB 就返回 USB 那条；该链路不在才退到另一条。
+        var pickedRow: MergedDevice?
+        var onlineRows: [MergedDevice] = []
         // 关键：按**合并后的设备行**统计，而不是原始 adb 记录。
         // 双在线（USB+WiFi 同一台机器）在 devices 里是两条，按条数算会误判成"多台"，
         // 导致唯一一台机器也不自动选中。
@@ -2318,34 +2350,31 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard let d = row.wireless ?? row.usb ?? row.other, d.online || d.handshaking else { continue }
             let k = deviceKey(d)
             guard (presence[k]?.isOnline ?? d.online) else { continue }
-            onlineSerials.append(d.serial)
+            onlineRows.append(row)
             guard !userSelectedSerial.isEmpty, k == userSelectedSerial,
                   presence[k]?.isPicked == true else { continue }
-            if !d.isUSB, pickedWireless == nil {
-                pickedWireless = d.serial
-            }
-            if pickedAny == nil { pickedAny = d.serial }
+            if pickedRow == nil { pickedRow = row }
         }
-        if let p = pickedWireless ?? pickedAny { return p }
+        if let r = pickedRow { return serial(for: r) }
         // ② 只有一台在线 → 就是它（一台 offline + 一台在线，应当自动选在线那台）
         //    ⚠️ 自动选中**不写「已选」标记**（isPicked）：标记只属于用户手点。
         //    只有一个在线设备时界面上本来就不出现选择控件；万一之后第二台上线，
         //    自动选中留下的标记会变成「有胶囊却投不了」的孤儿标记。
-        if onlineSerials.count == 1 {
-            let only = onlineSerials[0]
+        if onlineRows.count == 1 {
+            let only = onlineRows[0]
             // 顺手清掉其他设备残留的已选标记（掉线那台的标记不会自己消失，
             // 不清就可能同时出现两个「已选」）。
             // ⚠️ **僵死期间 + 恢复宽限内不清**（2026-12-14 用户定）：僵死时设备「离线」是假的，
             // 这条分支会把僵死前选的那台的标记抹掉 —— 与 reconcileUserPick 是同一个坑。
             if pickHoldNow {
                 debugLog("[选择] 僵死/宽限内，不清残留标记")
-                return only
+                return serial(for: only)
             }
             for key in Array(presence.keys) where presence[key]?.isPicked == true {
                 presence[key]?.isPicked = false
-                debugLog("[选择] 只剩 \(only) 在线，清掉 \(key) 残留的已选标记")
+                debugLog("[选择] 只剩一台在线，清掉 \(key) 残留的已选标记")
             }
-            return only
+            return serial(for: only)
         }
         // ③ 多台且没人被标记
         return nil
@@ -2364,6 +2393,90 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 多台在线但用户还没选
     var isUndecided: Bool { selectableDevices.count > 1 && activeSerial == nil }
+
+    // MARK: - 2 号卡「投屏方式」开关（2026-12-15 用户定的改版）
+
+    /// 这一行按开关挑一条链路返回序列号；开关那条不在就退到另一条。
+    private func serial(for row: MergedDevice) -> String {
+        let usb = row.usb.flatMap { ($0.online || $0.handshaking) ? $0.serial : nil }
+        let wifi = row.wireless.flatMap { ($0.online || $0.handshaking) ? $0.serial : nil }
+        if linkMode == .usb { return usb ?? wifi ?? row.primary.serial }
+        return wifi ?? usb ?? row.primary.serial
+    }
+
+    /// 当前生效的那一行（用户手选的那台，或唯一在线的那台）。
+    var selectedRow: MergedDevice? {
+        var picked: MergedDevice?
+        var online: [MergedDevice] = []
+        for row in mergedDevices {
+            guard let d = row.wireless ?? row.usb ?? row.other, d.online || d.handshaking else { continue }
+            let k = deviceKey(d)
+            guard (presence[k]?.isOnline ?? d.online) else { continue }
+            online.append(row)
+            if picked == nil, !userSelectedSerial.isEmpty, k == userSelectedSerial,
+               presence[k]?.isPicked == true {
+                picked = row
+            }
+        }
+        return picked ?? (online.count == 1 ? online[0] : nil)
+    }
+
+    /// 当前选中设备支持哪几种投屏方式。
+    var selectedLinkSupport: LinkSupport {
+        guard let row = selectedRow else { return .none }
+        let usb = row.usb.map { $0.online || $0.handshaking } ?? false
+        let wifi = row.wireless.map { $0.online || $0.handshaking } ?? false
+        switch (usb, wifi) {
+        case (true, true): return .both
+        case (true, false): return .usbOnly
+        case (false, true): return .wifiOnly
+        default: return .none
+        }
+    }
+
+    /// 设备只支持一种方式时，把开关自动拨到那一档（用户定：已选纯 USB 设备自动拨到 USB 档）。
+    /// 双在线 / 没选设备时不动 —— 开关听用户的。
+    func syncLinkMode() {
+        switch selectedLinkSupport {
+        case .usbOnly:
+            if linkMode != .usb {
+                linkMode = .usb
+                debugLog("[投屏方式] 当前设备仅支持 USB → 开关自动拨到 USB")
+            }
+        case .wifiOnly:
+            if linkMode != .wifi {
+                linkMode = .wifi
+                debugLog("[投屏方式] 当前设备仅支持 WiFi → 开关自动拨到无线")
+            }
+        case .none, .both:
+            break
+        }
+    }
+
+    /// 用户点 2 号卡开关。
+    /// 设备只支持一种方式 → 不动开关，冒一条顶部提示；否则正常切换。
+    func toggleLinkMode() {
+        switch selectedLinkSupport {
+        case .usbOnly:
+            linkMode = .usb
+            showLinkTip("该设备仅支持 USB 投屏")
+        case .wifiOnly:
+            linkMode = .wifi
+            showLinkTip("该设备仅支持 WiFi 投屏")
+        case .none, .both:
+            linkMode = (linkMode == .wifi) ? .usb : .wifi
+            debugLog("[投屏方式] 用户拨到 \(linkMode.label)")
+        }
+    }
+
+    /// 顶部下沉的提示，1 秒后自动消失（用户定：先 1 秒，看使用感受再调）。
+    func showLinkTip(_ text: String) {
+        linkTipWork?.cancel()
+        linkTip = text
+        let work = DispatchWorkItem { [weak self] in self?.linkTip = nil }
+        linkTipWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
 
     /// 用户手动选用某台 adb 设备
     func choose(_ serial: String) {
@@ -2398,6 +2511,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if !demo {
             // ⛔ 这里**不再触发 refresh()**：那次刷新会把设备栏整体覆盖、且没有沿用当前行序，
             //    表现就是「点选用瞬间两行闪换」。轮询本来就在跑，2 秒内自然会更新。
+            // 选中的设备只支持一种方式时，立刻把开关拨过去（不等下一轮轮询，避免闪一下）
+            syncLinkMode()
             updateHint()
         }
     }

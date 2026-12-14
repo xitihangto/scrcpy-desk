@@ -580,6 +580,9 @@ struct ContentView: View {
         // ⚠️ 「已选」胶囊的冒泡**必须画在最后**（最外层）——
         // 画在胶囊身上会被设备栏卡片的圆角裁剪和滚动容器截断。详见 PickedTipLayer。
         .overlay(alignment: .topLeading) { PickedTipLayer() }
+        // 2 号卡开关「无法切换」的提示：从 app 顶部下沉、带圆圈 i、1 秒后自动消失。
+        // 画在最外层，不被任何卡片的圆角裁掉。
+        .overlay(alignment: .top) { LinkTipLayer(model: model) }
         .sheet(isPresented: $showShortcuts) {
             ShortcutsSheet(model: model, isPresented: $showShortcuts)
         }
@@ -769,6 +772,9 @@ struct ContentView: View {
         return Color.white.opacity(0.55)
     }
 
+    /// 2 号卡：投屏方式（2026-12-15 用户定的改版）。
+    /// 原来这里叫「USB 插线探测」，靠一个「已插入」胶囊 + 显示**第一台** USB 设备 ——
+    /// 同时插两台以上 USB 时永远只显示一台，信息不准。彻底换成投屏方式开关。
     private var detectCard: some View {
         GlassPanel(tint: Theme.purpleSys, tint2: Theme.indigoSys) {
             VStack(alignment: .leading, spacing: 8) {
@@ -776,33 +782,114 @@ struct ContentView: View {
                     Image(systemName: "cable.connector")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.white)
-                    Text("USB 插线探测").font(.system(size: 11.5, weight: .semibold))
+                    Text("投屏方式").font(.system(size: 11.5, weight: .semibold))
                     Spacer()
-                    // 胶囊恒定占位（只切透明度），避免插入/拔出时卡片高度变化
-                    Chip(text: "已插入", tint: Theme.mint)
-                        .opacity(model.usbPresent != nil ? 1 : 0)
+                    LinkModeSwitch(mode: model.linkMode) {
+                        model.toggleLinkMode()
+                    }
                 }
-                Text("插上数据线会自动探测并切无线。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color.white.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true)
 
-                if let usb = model.usbPresent {
+                // 第一行：当前投屏方式
+                Text("当前投屏方式：\(model.linkMode.label)")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                    .lineLimit(1)
+
+                // 第二行：选中设备的「名字 + 序列号」；没选就兜底提示。
+                // 序列号取**当前开关所在那条链路**的（拨在 USB 就显示 USB 序列号，拨在无线就显示地址），
+                // 免得开关和显示的地址对不上。
+                if let row = model.selectedRow {
+                    let d = model.linkMode == .usb
+                        ? (row.usb ?? row.wireless ?? row.primary)
+                        : (row.wireless ?? row.usb ?? row.primary)
                     HStack(spacing: 4) {
-                        Text(model.displayName(for: usb))
+                        Text(model.displayName(for: d))
                             .font(.system(size: 10.5, weight: .medium))
-                        Text(verbatim: usb.serial)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(verbatim: d.serial)
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Spacer(minLength: 0)
                     }
                 } else {
-                    Text("当前没有 USB 设备")
+                    Text("请在右侧设备栏选择投屏设备")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.82))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
+                // 设备支持哪几种方式（没选设备时不显示）
+                if model.selectedLinkSupport != .none {
+                    Text("当前设备支持投屏方式：\(model.selectedLinkSupport.label)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+    }
+
+    /// 投屏方式开关：圆角最大化的胶囊 + 一个会左右滑动的圆形滑块。
+    ///
+    /// 左 = USB 插头（有线），右 = WiFi（无线）。**滑块在图标的下方图层**，不遮挡图标；
+    /// 滑块停在哪一侧，图标就代表当前投屏方式。
+    /// 光源在左上角 → 胶囊内阴影、圆点投影都落在右下。
+    private struct LinkModeSwitch: View {
+        let mode: LinkMode
+        let action: () -> Void
+        @State private var knobOffset: CGFloat = 0
+
+        private let trackW: CGFloat = 54
+        private let trackH: CGFloat = 24
+        private let knob: CGFloat = 20
+
+        var body: some View {
+            ZStack {
+                // 轨道底
+                Capsule()
+                    .fill(Color.black.opacity(0.28))
+                // 内阴影（光源左上 → 暗部落在右下内沿）
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.42)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 2.5
+                    )
+                    .blur(radius: 1.6)
+                    .clipShape(Capsule())
+
+                // 圆形滑块：**在图标下方**，不遮挡图标
+                Circle()
+                    .fill(LinearGradient(colors: [Color.white.opacity(0.96), Color.white.opacity(0.80)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: knob, height: knob)
+                    .shadow(color: Color.black.opacity(0.35), radius: 2.5, x: 1.5, y: 1.5)
+                    .offset(x: knobOffset)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: knobOffset)
+
+                // 两侧图标（在上层）
+                HStack(spacing: 0) {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .frame(width: trackW / 2)
+                    Image(systemName: "wifi")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .frame(width: trackW / 2)
+                }
+            }
+            .frame(width: trackW, height: trackH)
+            .contentShape(Capsule())
+            .onTapGesture { action() }
+            .onAppear { knobOffset = (mode == .usb ? -1 : 1) * (trackW - knob) / 2 }
+            .onChange(of: mode) { newValue in
+                knobOffset = (newValue == .usb ? -1 : 1) * (trackW - knob) / 2
             }
         }
     }
@@ -1888,6 +1975,36 @@ struct DetectingRow: View {
                     flow = 1
                 }
             }
+        }
+    }
+}
+
+/// 2 号卡开关「无法切换」的提示条（2026-12-15 用户定）。
+/// 从 app 顶部下沉、带圆圈 i 图标、1 秒后自动消失。
+/// ⛔ 不是「已选」胶囊那种冒泡 —— 那个是贴在胶囊身上的小气泡，这个是全局顶部的通知条。
+private struct LinkTipLayer: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if let text = model.linkTip {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(text)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                Capsule().fill(Color.black.opacity(0.82))
+            )
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
+            .shadow(color: Color.black.opacity(0.28), radius: 6, x: 2, y: 3)
+            .padding(.top, 40)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.spring(response: 0.24, dampingFraction: 0.82), value: model.linkTip)
+            .allowsHitTesting(false)
         }
     }
 }
