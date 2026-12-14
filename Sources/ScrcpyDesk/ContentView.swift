@@ -580,9 +580,6 @@ struct ContentView: View {
         // ⚠️ 「已选」胶囊的冒泡**必须画在最后**（最外层）——
         // 画在胶囊身上会被设备栏卡片的圆角裁剪和滚动容器截断。详见 PickedTipLayer。
         .overlay(alignment: .topLeading) { PickedTipLayer() }
-        // 2 号卡开关「无法切换」的提示：从 app 顶部下沉、带圆圈 i、1 秒后自动消失。
-        // 画在最外层，不被任何卡片的圆角裁掉。
-        .overlay(alignment: .top) { LinkTipLayer(model: model) }
         .sheet(isPresented: $showShortcuts) {
             ShortcutsSheet(model: model, isPresented: $showShortcuts)
         }
@@ -794,24 +791,44 @@ struct ContentView: View {
                     }
                 }
 
-                // 第二行：选中设备的「名字 + 序列号」；没选就兜底提示。
-                // 序列号取**当前开关所在那条链路**的（拨在 USB 就显示 USB 序列号，拨在无线就显示地址），
+                // 第二行：选中设备的「名字 + 序列号 / IP」；没选就兜底提示。
+                // 取**当前开关所在那条链路**的设备（拨在 USB 就显示 USB 那条，拨在无线就显示无线那条），
                 // 免得开关和显示的地址对不上。
+                // 两种排版（2026-12-15 用户定）：
+                // · 有线 —— 名字优先，序列号先让位截断；名字自己都放不下才截名字。
+                // · 无线 —— IP **右对齐优先**（各设备 IP 长短不一，保证末位数字对齐），
+                //          且去掉冒号端口号；剩下的空间给名字，名字截断。
                 if let row = model.selectedRow {
                     let d = model.linkMode == .usb
                         ? (row.usb ?? row.wireless ?? row.primary)
                         : (row.wireless ?? row.usb ?? row.primary)
-                    HStack(spacing: 4) {
-                        Text(model.displayName(for: d))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Text(verbatim: d.serial)
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
+                    if d.isUSB {
+                        HStack(spacing: 4) {
+                            Text(model.displayName(for: d))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)      // 名字优先：序列号先被压缩
+                            Text(verbatim: d.serial)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                    } else {
+                        HStack(spacing: 4) {
+                            Text(model.displayName(for: d))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                            Text(verbatim: displayAddr(d.serial))   // 去掉冒号端口号
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .layoutPriority(1)      // IP 优先：名字吃掉剩余空间并截断
+                        }
                     }
                 } else {
                     Text("请在右侧设备栏选择投屏设备")
@@ -1226,6 +1243,12 @@ struct ContentView: View {
         .frame(height: 44)
         .padding(.horizontal, 16)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
+        // 2 号卡开关「无法切换」的提示（2026-12-15 用户定）：贴在**右侧吸顶栏的左侧**，
+        // 上下居中、左边距 12pt —— 不再从整个 app 顶部下沉（那样会压住标题栏）。
+        .overlay(alignment: .leading) {
+            LinkTipLayer(model: model)
+                .padding(.leading, 12)
+        }
         // 吸顶投影：只在真的滚起来时出现（对应 Windows 端 .toolbar.stuck 的 box-shadow）。
         // 不滚的时候透明度是 0，≤3 行观感与改动前完全一致。
         .overlay(alignment: .bottom) {
@@ -1993,8 +2016,8 @@ struct DetectingRow: View {
 }
 
 /// 2 号卡开关「无法切换」的提示条（2026-12-15 用户定）。
-/// 从 app 顶部下沉、带圆圈 i 图标、1 秒后自动消失。
-/// ⛔ 不是「已选」胶囊那种冒泡 —— 那个是贴在胶囊身上的小气泡，这个是全局顶部的通知条。
+/// 带圆圈 i 图标、1 秒后自动消失，贴在**右侧吸顶栏的左侧**（见 `toolbar` 的 overlay）。
+/// ⛔ 不是「已选」胶囊那种冒泡 —— 那个是贴在胶囊身上的小气泡，这个是吸顶栏里的通知条。
 private struct LinkTipLayer: View {
     @ObservedObject var model: AppModel
 
@@ -2005,16 +2028,16 @@ private struct LinkTipLayer: View {
                     .font(.system(size: 12, weight: .semibold))
                 Text(text)
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(Color.white)
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .background(
                 Capsule().fill(Color.black.opacity(0.82))
             )
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
             .shadow(color: Color.black.opacity(0.28), radius: 6, x: 2, y: 3)
-            .padding(.top, 40)
             .transition(.move(edge: .top).combined(with: .opacity))
             .animation(.spring(response: 0.24, dampingFraction: 0.82), value: model.linkTip)
             .allowsHitTesting(false)
