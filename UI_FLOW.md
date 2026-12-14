@@ -149,6 +149,20 @@ hasUSB:  true→false 且 hasWifi 仍 true → 🔌 xxx 的 USB 已断开，已�
   且要与 `isPicked` **同时成立**。找不到就是找不到，⛔ 不许有任何「退回第一台带标记的 / 退回 USB」的兜底。
   原因：只读 `isPicked` 会取到「第一个带标记的设备」，两个标记并存时就是「选 A 投 B」。
   「已选」标记**只属于用户手点** —— 自动选中（只剩一台在线）不写标记，只顺手清残留。
+- ⚠️ **僵死期间的特例（2026-12-14 用户定，两端一致）**：手选那台掉线 → 清全部标记 + 清「最后选的那台」。
+  **但 adb server 僵死期间及恢复宽限内不判掉线** —— 僵死时设备「离线」是**假的**
+  （服务不回应，app 看不见它，不是设备真的走了）。规则：
+  - 确诊僵死那一刻（**自己的 / 别人的 / 投屏中全都算**）拍一张选择快照
+  - 僵死期间 + 恢复后 8 秒宽限内，选择对账与「只剩一台 → 清残留标记」两条分支**都跳过**
+  - 服务恢复后设备回来 → 自动还原标记与投屏目标
+  - 设备真的没回来 → 宽限过了照旧清掉，**不留孤儿标记**
+  - 用户期间手动改选 / 取消 → 快照作废，恢复时**不许**拿旧的覆盖回去
+  - 快照只在内存、不落盘；重置 App / 重新探测一并作废
+
+  mac：`stuckPickSN` / `stuckPickValid` / `stuckPickHoldUntil` +
+  `snapshotPickForStuck` / `invalidateStuckPick` / `pickHoldNow` / `releaseStuckPick`；
+  win：`stuckPickSN` / `stuckPickValid` / `stuckPickHoldUntil` +
+  `snapshotPickForStuck` / `invalidateStuckPickLocked` / `pickHoldLocked` / `releaseStuckPick`。
 - 掉的线、切的链路 → 从 `hasUSB` / `hasWifi` 读
 - 台数 → 从总参数条目数读
 

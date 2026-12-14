@@ -262,6 +262,28 @@ final class AppModel: ObservableObject {
     /// 不加的话会出现「自愈成功后瞬间两台全离线」——新 server 刚起、无线连接还没重建，
     /// 轮询读到空列表就把设备全标离线，1~2 秒后才连回来（闪一下）。
     private var healGraceUntil = Date.distantPast
+
+    // ── 僵死期间记住设备栏选择（2026-12-14 用户定，与 win 逐条对齐）──
+    //
+    // 背景：僵死时 adb server 不回应，设备被判「离线」是**假的** ——
+    // 不是设备真的走了，是 app 看不见它了。原来一看手选那台离线就清空全部标记，
+    // 等服务恢复设备回来，用户得重新选一遍。
+    //
+    // 规则：确诊僵死那一刻（自己的 / 别人的 / 投屏中，**全都算**）拍一张快照；
+    // 僵死期间 + 恢复后一段宽限内**不判掉线**；服务恢复后设备回来 → 自动还原；
+    // 设备真的没回来 → 宽限过了照旧清掉（不留孤儿标记）；
+    // 用户期间手动改选 / 取消 → 快照作废，**不许**拿旧的覆盖回去。
+    // 快照只在内存、不落盘；重置 App / 重新探测也作废。
+
+    /// 僵死确诊那一刻「最后选的那台」（身份 SN）。空串 = 当时无人被选中。
+    private var stuckPickSN = ""
+    /// 快照是否有效。false = 没拍过 / 已被用户操作作废。
+    private var stuckPickValid = false
+    /// 服务恢复后的一段宽限：到它之前一律不判掉线。
+    private var stuckPickHoldUntil = Date.distantPast
+    /// 恢复后不判掉线的宽限时长。设备重连通常几秒内完成，8 秒足够宽松。
+    private static let stuckPickHoldDuration: TimeInterval = 8
+
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
@@ -704,6 +726,64 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// （自愈自己的那个除外）。
     var healingNow: Bool { healing }
 
+    // ── 僵死期间记住选择：拍快照 / 作废 / 判定 / 还原 ──
+
+    /// 确诊僵死那一刻拍一张选择快照。
+    ///
+    /// ⚠️ **只在快照无效时才拍** —— 僵死期间每轮轮询都会再确诊一次，
+    /// 如果每次都重拍，就会把用户期间的手动改选覆盖掉。
+    private func snapshotPickForStuck() {
+        guard !stuckPickValid else { return }
+        stuckPickSN = userSelectedSerial
+        stuckPickValid = true
+        if stuckPickSN.isEmpty {
+            debugLog("[选择] 僵死确诊：当时无人被选中，记空快照")
+        } else {
+            debugLog("[选择] 僵死确诊：记住选择 \(stuckPickSN)")
+        }
+    }
+
+    /// 用户手动改选 / 取消 → 快照作废，恢复时**不许**拿旧的覆盖回去。
+    /// 重置 App / 重新探测也走这里（那两处本来就会清选择）。
+    private func invalidateStuckPick(_ why: String) {
+        guard stuckPickValid || !stuckPickSN.isEmpty else { return }
+        stuckPickValid = false
+        stuckPickSN = ""
+        stuckPickHoldUntil = Date.distantPast
+        debugLog("[选择] 僵死快照作废（\(why)）")
+    }
+
+    /// 现在是不是「僵死中 / 恢复宽限内」—— 这段时间**不判掉线**，选择原封不动。
+    ///
+    /// ⚠️ 三条都要判：自愈中、别人的 server 僵死（app 不动手，僵死会一直持续）、
+    /// 恢复后的宽限。只判自愈会漏掉「别人的 server」那一种。
+    private var pickHoldNow: Bool {
+        if healing || serverStuckNotified { return true }
+        return Date() < stuckPickHoldUntil
+    }
+
+    /// 服务恢复后调用：还原僵死前的选择，并给一段宽限不判掉线。
+    private func releaseStuckPick() {
+        guard stuckPickValid else { return }
+        let sn = stuckPickSN
+        // 只有当前仍然无人被选中时才还原 —— 用户期间自己选了别的，就别覆盖回去
+        if !sn.isEmpty && userSelectedSerial.isEmpty {
+            if presence[sn] != nil {
+                userSelectedSerial = sn
+                for k in Array(presence.keys) {
+                    presence[k]?.isPicked = (k == sn)
+                }
+                debugLog("[选择] 服务恢复：还原僵死前的选择 \(sn)")
+            } else {
+                debugLog("[选择] 服务恢复：僵死前选的 \(sn) 已不在总参数里，不还原")
+            }
+        }
+        stuckPickValid = false
+        stuckPickSN = ""
+        stuckPickHoldUntil = Date().addingTimeInterval(Self.stuckPickHoldDuration)
+        debugLog("[选择] 服务恢复：\(Int(Self.stuckPickHoldDuration)) 秒内不判掉线，等设备重连")
+    }
+
     /// 确诊僵死后的分流（2026-12-13 用户定）：
     /// - 僵死的是**别人的** server / 查不到 → 不动粗（那是越界），出六行长文案
     /// - 僵死的是**自己的** server：
@@ -713,6 +793,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let owner = Self.port5037Owner()
         let own = (owner?.path == adbBin)
         debugLog("[健康] 5037 占用者：\(owner?.path ?? "查不到")（\(own ? "我们自己的" : "别人的")）")
+
+        // ⚠️ **三条分支之前先拍选择快照**（2026-12-14 用户定）：自己的 / 别人的 / 投屏中，
+        // 全都算。僵死时设备「离线」是假的（app 看不见它，不是设备真走了），
+        // 不拍快照的话选择会被清掉，服务恢复后用户得重选一遍。
+        snapshotPickForStuck()
 
         // 投屏中不自愈（用户 2026-12-13 选 A：自愈会掐断投屏，用户会以为是 app 抽风）
         if running {
@@ -848,6 +933,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 恢复后不再静默任何东西 —— 投屏日志、任何 log 都必须直接恢复显示。
             // 恢复后那 2 秒宽限（轮询跳过、设备栏保持上一帧）负责兜住闪屏，不是靠静默。
             self.logMuteUntil = nil
+            // ⚠️ **恢复点二**（2026-12-14 用户定）：还原僵死前的选择 + 给一段宽限。
+            self.releaseStuckPick()
             // 立刻主动重连已知无线设备（复用自动重连逻辑，带 SN 核对），
             // 不等下一轮轮询 —— 这样设备栏不会出现空窗。
             self.retryOfflineWireless()
@@ -882,6 +969,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.serverStuckNotified = false
                     self.healAttempts = 0
                     self.debugLog("[健康] adb server 已恢复响应")
+                    // ⚠️ **恢复点一**（2026-12-14 用户定）：还原僵死前的选择 + 给一段宽限。
+                    // 「别人的 server」那种情况 app 不动手，只有走这里才能还原。
+                    self.releaseStuckPick()
                 }
             case .unresponsive:
                 self.debugLog("[健康] adb server 僵死（5037 连得上但不回应 host:version）")
@@ -1463,6 +1553,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         serialAlias.removeAll()
         // 「最后选的那台」也跟着清：标记已经随总参数一起没了，
         // 留着它只会和标记对不上（投屏目标只认它，标记却是空的）。
+        // ⚠️ 重新探测 = 一切重来，僵死快照一并作废（2026-12-14 用户定）
+        invalidateStuckPick("重新探测")
         userSelectedSerial = ""
         targetSerial = ""
         // 行序记忆表一并清空：重新探测 = 一切重来，按新一轮上屏顺序重新排
@@ -2056,6 +2148,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let only = onlineSerials[0]
             // 顺手清掉其他设备残留的已选标记（掉线那台的标记不会自己消失，
             // 不清就可能同时出现两个「已选」）。
+            // ⚠️ **僵死期间 + 恢复宽限内不清**（2026-12-14 用户定）：僵死时设备「离线」是假的，
+            // 这条分支会把僵死前选的那台的标记抹掉 —— 与 reconcileUserPick 是同一个坑。
+            if pickHoldNow {
+                debugLog("[选择] 僵死/宽限内，不清残留标记")
+                return only
+            }
             for key in Array(presence.keys) where presence[key]?.isPicked == true {
                 presence[key]?.isPicked = false
                 debugLog("[选择] 只剩 \(only) 在线，清掉 \(key) 残留的已选标记")
@@ -2090,6 +2188,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let isUSB = dev?.isUSB ?? false
         let snKey = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
         // 「最后选的那台」一律记身份（SN），投屏目标只认它
+        // ⚠️ 用户手动改选 → 僵死快照作废，恢复时**不许**拿旧的覆盖回去（2026-12-14 用户定）
+        invalidateStuckPick("用户手动改选")
         userSelectedSerial = snKey
         targetSerial = serial
         // 选 USB 时没有 IP（USB 不走网络），ip 置空；选无线时才填 IP
@@ -2121,6 +2221,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard !blockedByHealing() else { return }
 
         let key = userSelectedSerial
+        // ⚠️ 用户手动取消 → 僵死快照作废，恢复时**不许**把选择还原回去（2026-12-14 用户定）
+        invalidateStuckPick("用户手动取消")
         for k in Array(presence.keys) {
             presence[k]?.isPicked = false
         }
@@ -2140,6 +2242,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard !userSelectedSerial.isEmpty else { return }
         // 扫描 / 识别 / 重新探测期间总参数正在重建，这时的"查不到"不算掉线
         guard !scanRunning, !redetecting, !identifying, !progressFilling else { return }
+        // ⚠️ **僵死期间 + 恢复宽限内不判掉线**（2026-12-14 用户定，与 win 对齐）：
+        // 僵死时 server 不回应，设备「离线」是假的 —— app 看不见它，不是设备真走了。
+        // 确诊时已经拍了快照，恢复后会自动还原；这里再清掉就是白折腾用户重选。
+        if pickHoldNow {
+            debugLog("[选择] 僵死/宽限内，保留选择 \(userSelectedSerial)")
+            return
+        }
         let key = userSelectedSerial
         // 记录还在且仍在线 → 没事（presence 是唯一真相源）
         if let st = presence[key], st.isOnline { return }
@@ -2694,6 +2803,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         saveRecord(rec)
         targetSerial = d.addr
         // 「最后选的那台」一律记身份（SN），别记地址 —— 投屏目标只认身份
+        // ⚠️ 用户手动改选 → 僵死快照作废，恢复时**不许**拿旧的覆盖回去（2026-12-14 用户定）
+        invalidateStuckPick("用户手动改选")
         let sn = d.serial.isEmpty ? d.addr : d.serial
         userSelectedSerial = sn
         for k in Array(presence.keys) {
@@ -2790,6 +2901,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         prefs = Prefs()
         discovered = []
         scanPhase = "正在扫描，发现 0 台设备"
+        // ⚠️ 重置 App = 一切重来，僵死快照一并作废（2026-12-14 用户定）
+        invalidateStuckPick("重置 App")
         targetSerial = ""
         userSelectedSerial = ""
         autoDetectedUSB = ""
@@ -3026,6 +3139,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         presence.removeAll()        // 总状态同步清空
         // 「最后选的那台」跟着清：标记已经随总参数一起没了，留着只会对不上
+        // ⚠️ 重置 App = 一切重来，僵死快照一并作废（2026-12-14 用户定）
+        invalidateStuckPick("重置 App")
         userSelectedSerial = ""
         targetSerial = ""
         // 行序记忆表一并清空：扫描 = 一切重来，按新一轮上屏顺序重新排
