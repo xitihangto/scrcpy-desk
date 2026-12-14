@@ -780,14 +780,14 @@ struct ContentView: View {
                     Spacer()
                     // 胶囊恒定占位（只切透明度），避免插入/拔出时卡片高度变化
                     Chip(text: "已插入", tint: Theme.mint)
-                        .opacity(model.usbDevice != nil ? 1 : 0)
+                        .opacity(model.usbPresent != nil ? 1 : 0)
                 }
                 Text("插上数据线会自动探测并切无线。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let usb = model.usbDevice {
+                if let usb = model.usbPresent {
                     HStack(spacing: 4) {
                         Text(model.displayName(for: usb))
                             .font(.system(size: 10.5, weight: .medium))

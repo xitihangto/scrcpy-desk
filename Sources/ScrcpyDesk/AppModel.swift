@@ -48,6 +48,15 @@ struct Device: Identifiable, Hashable {
 
     var id: String { serial }
     var online: Bool { state == "device" }
+    /// **握手状态**：设备还在 adb 列表里，只是调试服务正在重新握手 / 重新要授权。
+    ///
+    /// 手机插上数据线的一瞬间必然走一遍（2026-12-14 真机实测，app 全程关闭也一样）：
+    /// `offline → authorizing → offline → device`，4~8 秒后自己恢复。
+    /// 这期间**不当掉线处理** —— 用户定：持续握手就持续在线，不做任何掉线判定。
+    /// ⛔ 只对 USB 生效：无线设备掉线有端口探测兜底，不能套这条。
+    var handshaking: Bool {
+        isUSB && (state == "offline" || state == "authorizing" || state == "unauthorized")
+    }
     var label: String { model.isEmpty ? serial : model }
 }
 
@@ -2006,8 +2015,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             return MergedDevice(
                 key: k,
                 wireless: g.first { !$0.isUSB && $0.online },
-                usb: g.first { $0.isUSB && $0.online },
-                other: g.first { !$0.online },
+                // 握手中的 USB 设备按「USB 在线」显示，不让它掉进 other 变成离线红字
+                usb: g.first { $0.isUSB && ($0.online || $0.handshaking) },
+                other: g.first { !$0.online && !$0.handshaking },
                 isTV: tv
             )
         }
@@ -2148,9 +2158,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
+    /// **在场**的 USB 设备（含握手中）：界面上当正常显示，不闪「设备离线」。
+    /// ⛔ 只用于显示与提示；投屏、自动探测仍然只认 `usbDevice`（真可用才算）。
+    var usbPresent: Device? { devices.first { $0.isUSB && ($0.online || $0.handshaking) } }
     var wirelessDevices: [Device] { devices.filter { !$0.isUSB && $0.online } }
     var wirelessDevice: Device? { wirelessDevices.first }
-    var offlineDevice: Device? { devices.first { !$0.online } }
+    var offlineDevice: Device? { devices.first { !$0.online && !$0.handshaking } }
 
 
 
@@ -2415,11 +2428,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             } else {
                 hint = "\(wirelessDevices.count) 台在线，请点击「选用」"
             }
-        } else if wirelessDevice != nil, usbDevice != nil {
+        } else if wirelessDevice != nil, usbPresent != nil {
             hint = "无线已连通，可以拔线了"
         } else if wirelessDevice != nil {
             hint = "已就绪 · 可投屏"      // 已连接不再单独说，避免和卡片上的「无线已连接」重复
-        } else if usbDevice != nil {
+        } else if usbPresent != nil {
             hint = "检测到 USB 设备，正在准备切无线"
         } else if offlineDevice != nil {
             hint = "设备离线，点「连接」重连"
@@ -2505,7 +2518,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var usbKeys = Set<String>()
         var wifiKeys = Set<String>()
         var wifiIPs: [String: String] = [:]
-        for d in list where d.online {
+        for d in list where d.online || d.handshaking {
             let key = deviceKey(d)
             if d.isUSB {
                 usbKeys.insert(key)
@@ -2574,9 +2587,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     }
                 }
                 guard st.isOnline || st.hasUSB || st.hasWifi else { continue }
-                // ① 再查一次 adb devices
+                // ① 再查一次 adb devices（握手中的 USB 设备也算「还在」）
                 let addrKey = !st.serial.isEmpty ? st.serial : key
-                if let d = recheck.first(where: { $0.serial == addrKey || $0.serial == key }), d.online {
+                if let d = recheck.first(where: { $0.serial == addrKey || $0.serial == key }),
+                   d.online || d.handshaking {
                     st.isOnline = true
                     presence[key] = st
                     debugLog("[总参数] \(key) 复查仍在 adb 里，不算掉线")
@@ -2595,6 +2609,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                         debugLog("[总参数] \(key) connect 复查恢复在线，不算掉线")
                         continue
                     }
+                }
+                // ③ USB 设备整条从 adb 里不见了：问系统总线。
+                //    总线上还在 → 手机只是在重新握手，**不判掉线**（用户定：持续握手就持续在线）；
+                //    总线上没了 → 真的拔线了，照常判掉线。
+                //    ⛔ 不设任何时间窗口 —— 真拔线时总线探测当场就能区分，不靠猜秒数。
+                let sn = !st.serial.isEmpty ? st.serial : key
+                if (st.hasUSB || !key.contains(":")) && !sn.contains(":"),
+                   USBProbe.isOnBus(serial: sn) {
+                    st.isOnline = true
+                    st.hasUSB = true
+                    presence[key] = st
+                    debugLog("[总参数] \(key) adb 里不见了，但 USB 总线上还在 → 握手中，不判掉线")
+                    continue
                 }
                 stillDead.append(key)
             }
