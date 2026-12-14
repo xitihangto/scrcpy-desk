@@ -1071,7 +1071,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             self.checkUSBWifi(list, port: self.record?.port ?? 5555)
             self.main {
                 let after = list.map { "\($0.serial):\($0.state)" }
-                self.devices = self.keepRowOrder(list)
+                self.devices = self.keepRowOrder(self.withHandshakingPlaceholders(list))
                 self.identifyOnline(list)
                 if self.running && after.isEmpty {
                     self.append("⚠️ 投屏中 adb 设备列表变空（USB 也掉了）—— 此时不是 app 主动断开")
@@ -1998,6 +1998,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return d.serial
     }
 
+    /// 给「握手中」的 USB 设备补一条占位记录，让设备栏行、1 号卡、选用按钮都按「在场」处理。
+    ///
+    /// 握手期间 adb 列表里整条不见了（重新枚举 / 重新授权），但总参数判定是
+    /// 「握手中，不判掉线」。如果只把判定做对、设备列表里却没有它，
+    /// 界面照样会闪「设备离线 / 暂无设备」—— **判定和渲染必须一致**。
+    /// ⛔ 只补 USB：无线掉线有端口探测兜底，不套这套。
+    private func withHandshakingPlaceholders(_ list: [Device]) -> [Device] {
+        var out = list
+        for (key, st) in presence where st.isOnline && st.hasUSB {
+            let sn = !st.serial.isEmpty ? st.serial : key
+            guard !sn.isEmpty, !sn.contains(":") else { continue }
+            if out.contains(where: { $0.serial == sn || deviceKey($0) == key }) { continue }
+            out.append(Device(serial: sn, state: "authorizing", model: st.model, isUSB: true))
+        }
+        return out
+    }
+
     /// 把 USB / 无线按设备号合并，顺序按首次出现
     var mergedDevices: [MergedDevice] {
         var order: [String] = []
@@ -2055,6 +2072,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let serial = !st.serial.isEmpty ? st.serial
                        : (!st.lastIP.isEmpty ? "\(st.lastIP):5555" : key)
             coveredAddr.insert(serial)
+            // ⚠️ **总参数说它还在线时，必须按在线行显示**（2026-12-14 复测踩到）：
+            // 握手期间 adb 里整条不见了，但判定是「握手中，不判掉线」——
+            // 判定没错，可这里只看 adb 列表，设备不在列表里就补一条离线行，
+            // 界面照样闪红色「设备离线」。判定和渲染必须一致。
+            if st.isOnline {
+                let placeholder = Device(serial: serial, state: "authorizing",
+                                         model: st.model, isUSB: st.hasUSB)
+                rows.append(MergedDevice(key: key,
+                                         wireless: st.hasUSB ? nil : placeholder,
+                                         usb: st.hasUSB ? placeholder : nil,
+                                         other: nil, isTV: st.isTV))
+                return
+            }
             let placeholder = Device(serial: serial, state: "offline",
                                      model: st.model, isUSB: false)
             rows.append(MergedDevice(key: key, wireless: nil, usb: nil,
@@ -2202,7 +2232,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 无线设备全算
         var list = wirelessDevices
         // 纯 USB：这台 USB 的 SN 没有出现在任何无线设备的 SN 里，才算"独立的纯 USB"
-        for usb in devices where usb.isUSB && usb.online {
+        for usb in devices where usb.isUSB && (usb.online || usb.handshaking) {
             let usbSN = deviceKey(usb)
             let hasWireless = wirelessDevices.contains { deviceKey($0) == usbSN }
             if !hasWireless {
@@ -2230,7 +2260,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 双在线（USB+WiFi 同一台机器）在 devices 里是两条，按条数算会误判成"多台"，
         // 导致唯一一台机器也不自动选中。
         for row in mergedDevices {
-            guard let d = row.wireless ?? row.usb ?? row.other, d.online else { continue }
+            // 握手中的设备也算「在场」：否则 1 号卡会在握手那几秒闪成「暂无设备」
+            guard let d = row.wireless ?? row.usb ?? row.other, d.online || d.handshaking else { continue }
             let k = deviceKey(d)
             guard (presence[k]?.isOnline ?? d.online) else { continue }
             onlineSerials.append(d.serial)
@@ -2271,7 +2302,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 不依赖 activeSerial 返回的是哪条链路（那是投屏目标，规则不同）。
     func isPicked(_ m: MergedDevice) -> Bool {
         func hit(_ d: Device?) -> Bool {
-            guard let d, d.online else { return false }
+            guard let d, d.online || d.handshaking else { return false }
             return presence[deviceKey(d)]?.isPicked == true
         }
         return hit(m.usb) || hit(m.wireless) || hit(m.other)
@@ -2372,7 +2403,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 投屏目标：优选手选/上次那台，其次第一台无线
     /// 1 号卡片展示用：当前选定（即将投屏）的在线设备
     var selectedDevice: Device? {
-        if let s = activeSerial, let d = devices.first(where: { $0.serial == s && $0.online }) {
+        // 1 号卡是「显示用」：握手中的设备也照常显示，别闪「暂无设备」。
+        // ⛔ 投屏仍然只认 targetDevice（必须真在线），握手那几秒点投屏会失败。
+        if let s = activeSerial,
+           let d = devices.first(where: { $0.serial == s && ($0.online || $0.handshaking) }) {
             return d
         }
         return nil
