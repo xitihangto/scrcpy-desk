@@ -1649,8 +1649,12 @@ final class PickedTipCenter: ObservableObject {
 private struct PickedTipLayer: View {
     @ObservedObject private var tip = PickedTipCenter.shared
 
-    /// 冒泡与胶囊之间的间距
-    private static let gap: CGFloat = 6
+    /// 冒泡在胶囊**上方**时的间距。
+    /// ⚠️ 2026-12-14 用户要求「往下挪 4 个 px」：原来上下都是 6，
+    /// 上方改成 2（冒泡离胶囊更近 4pt）。**只改上方**，翻到下方时仍用 `gapBelow`。
+    private static let gapAbove: CGFloat = 2
+    /// 冒泡翻到胶囊**下方**时的间距（贴顶边翻转时用）。
+    private static let gapBelow: CGFloat = 6
     /// 贴边时留的最小空隙
     private static let margin: CGFloat = 4
 
@@ -1664,8 +1668,8 @@ private struct PickedTipLayer: View {
             // 垂直：默认在胶囊上方；上方放不下就翻到下方
             // ⚠️ 必须写成表达式 —— ViewBuilder 里放 `var` + `if` 语句会报
             // 「type '()' cannot conform to 'View'」。
-            let aboveY = tip.anchor.minY - Self.gap - h
-            let y = aboveY < Self.margin ? tip.anchor.maxY + Self.gap : aboveY
+            let aboveY = tip.anchor.minY - Self.gapAbove - h
+            let y = aboveY < Self.margin ? tip.anchor.maxY + Self.gapBelow : aboveY
 
             Text("点击取消选择")
                 .font(.system(size: 11))
