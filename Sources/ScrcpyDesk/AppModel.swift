@@ -259,7 +259,6 @@ final class AppModel: ObservableObject {
     /// 重置后为 true：暂停一切自动行为（轮询、探测、自动切无线、USB 监听），
     /// 直到用户手动点「开始探测」/「连接」或重启 App
     private var autoPaused = false
-    private var userDisconnected = false
     private var lastMeasureSig = ""
     private var lastUSBOnBus: Bool?          // nil = 还没测过
     private var lastUSBProbedSN = ""         // 上次跟踪的 USB 设备 SN（避免 known 顺序误报）
@@ -417,10 +416,6 @@ final class AppModel: ObservableObject {
         lastRowCount = presence.count
     }
 
-    /// 从总参数推导"有没有已选定的设备"
-    private var presenceHasPicked: Bool {
-        presence.values.contains { $0.isPicked && ($0.hasUSB || $0.hasWifi) }
-    }
     private var presence: [String: DevicePresence] = [:]   // key = SN
     /// 上一轮"设备栏行数"（合并后的行数）。行数变化也属于总变量的一部分，
     /// 单独记一份方便在误合并/漏合并时排查。
@@ -1684,23 +1679,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             .map { $0.element }
     }
 
-    /// 「连接」可用：还没连上、有记录可连、且没在忙/投屏
-    var canConnect: Bool {
-        guard !busy, !running, !isUndecided else { return false }
-        // 单设备时不需要记录文件（初始化已清空记录）；多设备才靠记录决定默认目标
-        if selectableDevices.count > 1 {
-            guard record != nil else { return false }
-        }
-        guard let d = activeSerial.map({ s in devices.first { $0.serial == s } }) ?? nil else { return false }
-        return !d.isUSB      // USB 已在连，无需再点「连接」
-    }
-
-    /// 「断开」可用：当前确实有无线连接，且没在投屏/忙
-    var canDisconnect: Bool {
-        guard !busy, !running else { return false }
-        return !wirelessDevices.isEmpty
-    }
-
     var usbDevice: Device? { devices.first { $0.isUSB && $0.online } }
     var wirelessDevices: [Device] { devices.filter { !$0.isUSB && $0.online } }
     var wirelessDevice: Device? { wirelessDevices.first }
@@ -2416,67 +2394,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         hint = "\(reason) → 投屏将走 USB 有线"
     }
 
-    private func connectWithRetry(_ addr: String) -> Bool {
-        // 不再"遇错就重启 server"（那会踢掉别的连接，是隐患）。只连一次，失败如实返回。
-        tryAdbConnect(addr)
-    }
-
-    private func connectCandidate(_ ip: String, port: Int, completion: @escaping (Bool, String) -> Void) {
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            let addr = "\(ip):\(port)"
-            guard LocalNetwork.isLanAddress(ip) else {
-                self.append("\(displayAddr(addr)) 不是局域网地址，跳过（虚拟网络不参与投屏）")
-                self.main { completion(false, "") }
-                return
-            }
-            guard LocalNetwork.portOpen(ip, port) else {
-                self.append("\(displayAddr(addr)) 端口不通，跳过")
-                self.main { completion(false, "") }
-                return
-            }
-            let ok = self.connectWithRetry(addr)
-            var model = ""
-            if ok {
-                let meta = self.fetchMeta(serial: addr)
-                model = meta.model
-                self.pinAlias(sn: meta.sn, addr: addr)
-                self.main {
-                    self.rememberMeta(meta, serial: addr, ip: ip)
-                    // 连上后当场把总参数标回在线，并合并掉可能已经裂出来的地址记录
-                    //（2026-12-14 修：与自动重连、切无线同一条修法）
-                    if !meta.sn.isEmpty { self.markWifiOnline(sn: meta.sn, addr: addr) }
-                }
-            }
-            self.main {
-                completion(ok, model)
-                self.refresh()
-            }
-        }
-    }
-
-    func connectWireless() {
-        autoPaused = false
-        userDisconnected = false
-        if demo { append("🧪 DEMO：连接动作不执行（模拟设备不会真的连）"); return }
-        guard let rec = record else {
-            hint = "还没有记录，请先插线"
-            return
-        }
-        busy = true
-        append("尝试连接 \(rec.ip) …")
-        connectCandidate(rec.ip, port: rec.port) { [weak self] ok, _ in
-            guard let self else { return }
-            self.busy = false
-            if ok {
-                self.hint = "已连接 \(rec.ip)"
-            } else {
-                self.append("记录里的 IP 连不上，开始探测局域网…")
-                self.startScan(reason: "旧 IP 连不上，扫描局域网找新地址…")
-            }
-        }
-    }
-
     /// 选中某台探测到的设备作为当前设备
     func select(_ d: DiscoveredDevice) {
         guard d.verified else {
@@ -2500,20 +2417,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             return
         }
         refresh()
-    }
-
-    func disconnectWireless() {
-        if demo { append("🧪 DEMO：断开动作不执行"); return }
-        guard let rec = record else { return }
-        userDisconnected = true                 // 用户主动断开：不许自动连回来
-        let ip = rec.ip
-        let port = rec.port
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            _ = Shell.run(self.adbBin, ["disconnect", "\(ip):\(port)"], timeout: Timeout.adbShort)
-            self.append("已断开 \(ip)")
-            self.main { self.refresh() }
-        }
     }
 
     /// 自测用：伪造「扫到端口但连不上」的状态，验证息屏提示
@@ -2613,7 +2516,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         wiredReason = ""
         wakeHint = false
         wakeHintText = ""
-        userDisconnected = false
         log.removeAll()
         for serial in toDisconnect { append("已断开 \(displayAddr(serial))") }
 
@@ -3526,7 +3428,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             serialAlias[serial] = meta.sn
         }
         // ⚠️ 2026-12-14 修：**按 IP 也要固化一次**。
-        //    很多调用点传进来的 serial 已经是 SN 了（identifyOnline / connectCandidate），
+        //    很多调用点传进来的 serial 已经是 SN 了（identifyOnline），
         //    只写 serialAlias[serial] 等于「SN 映射自己」，无线地址永远查不到 SN ——
         //    同一台设备就会裂成两条记录（序列号那条离线、地址那条是空记录），
         //    界面上名字退化成型号代号（ABR-AL00）。
@@ -3591,11 +3493,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if let st = presence[deviceKey(dev)], !st.name.isEmpty {
             return st.name
         }
-        // 只有 ip:port 形式才取 IP；USB 的 serial 是纯 SN，取不出来就留空，
-        // 否则会把 SN 当成 IP 去比对 lastIP，永远匹配不上（表现为设备名显示 ABR-AL00 而不是 HUAWEI P50）
-        let ip = dev.serial.contains(":")
-            ? String(dev.serial.split(separator: ":").first ?? "")
-            : ""
+        // 名字一律按**身份**从总参数里取（key = deviceKey），
+        // ⛔ 不拿 IP 去比对 lastIP —— 那是"用地址反查身份"，会让设备名退化成型号代号。
         func compose(_ k: KnownDevice) -> String {
             composeDisplayName(brand: k.brand, model: k.model,
                                market: k.market ?? "", fallback: dev.serial)
