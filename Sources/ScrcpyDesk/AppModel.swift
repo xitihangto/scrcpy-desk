@@ -1256,10 +1256,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         main { self.markWifiOnline(sn: got, addr: addr) }
     }
 
-    /// 对在线设备补一次 getprop（品牌/型号/Android/序列号），会话内每台只问一次
+    /// 对在线设备补一次 getprop（品牌/型号/Android/序列号）
+    ///
+    /// ⚠️ **不能只看「本会话识别过」**（2026-12-14 真机实测踩到）：
+    /// 重新探测会 `presence.removeAll()`，但 `identifiedThisSession` 不清 ——
+    /// 于是「扫描识别结束后才插上 USB」的设备，轮询看到它时因为「会话内已识别过」直接跳过，
+    /// 没人再读 `getprop`，presence 里它的名字是空的 → 界面退化成型号代号。
+    /// 真机日志：21:52 识别出 HUAWEI P50；21:53 重新探测后 21:53:25 轮询新增这台，
+    /// 界面显示 `ABR-AL00`（`adb devices -l` 的 model 字段）、没有 SN 行、没有 Android 版本。
+    ///
+    /// 所以判据要改成「**presence 里这台设备到底有没有名字**」：
+    /// 没名字就该补识别，不管本会话有没有识别过。
     private func identifyOnline(_ list: [Device]) {
         for dev in list where dev.online {
-            guard !identifiedThisSession.contains(dev.serial) else { continue }
+            // 已经识别过 **且** presence 里确实有名字 → 不用再问
+            if identifiedThisSession.contains(dev.serial), presenceHasName(for: dev) { continue }
             identifiedThisSession.insert(dev.serial)
             // 只有 ip:port 形式才取 IP；USB 的 serial 是纯 SN，取不出来就留空，
         // 否则会把 SN 当成 IP 去比对 lastIP，永远匹配不上（表现为设备名显示 ABR-AL00 而不是 HUAWEI P50）
@@ -1279,6 +1290,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 连续两行同样内容对用户是重复噪音。
             debugLog("[识别] \(sn) → \(meta.brand) \(meta.model) / \(meta.market) / Android \(meta.android)")
         }
+    }
+
+    /// presence 里这台设备是否已经有可用的名字（brand / market / name 任一非空）。
+    ///
+    /// ⚠️ 只查「身份 key」那条记录，不做地址反查 —— 设备身份只认 SN。
+    private func presenceHasName(for dev: Device) -> Bool {
+        let key = deviceKey(dev)
+        guard let st = presence[key] ?? presence[dev.serial] else { return false }
+        return !st.name.isEmpty || !st.market.isEmpty || !st.brand.isEmpty
     }
 
     private var lastPruneAt = Date.distantPast
