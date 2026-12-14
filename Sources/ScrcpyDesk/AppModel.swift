@@ -887,6 +887,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.trackUSBOnBus()
                 self.syncTarget()
                 self.refreshDiscoveredStates(list)
+                // 手选那台掉线了就在这里取消选择 —— 掉线判定只认轮询
+                self.reconcileUserPick()
                 self.updateHint()
                 self.autoUSBIfNeeded()
             }
@@ -1200,6 +1202,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         prevAlias = serialAlias
         presence.removeAll()
         serialAlias.removeAll()
+        // 「最后选的那台」也跟着清：标记已经随总参数一起没了，
+        // 留着它只会和标记对不上（投屏目标只认它，标记却是空的）。
+        userSelectedSerial = ""
+        targetSerial = ""
         announcedKeys.removeAll()
         pendingUSBDevices = []
         pendingUnreachable = []
@@ -1276,7 +1282,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         main {
             // 重新探测期间不把设备填回去，等扫描结束一次性列出
             if !self.redetecting {
-                self.devices = list
+                // ⚠️ 必须沿用当前行序：这里以前直接赋值，设备栏会在点「选用」后闪换两行
+                self.devices = self.keepRowOrder(list)
             }
             self.loadRecord()
             // 已经连着但记录里是别的地址（旧 IP）→ 对齐到在线那台
@@ -1296,6 +1303,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             self.syncTarget()
             if !onlineWireless.isEmpty { self.wakeHint = false; self.wakeHintText = "" }
+            self.reconcileUserPick()
             self.updateHint()
         }
         main { self.booted = true; self.updateHint() }
@@ -1692,12 +1700,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return list
     }
 
-    /// 当前生效的设备 —— 一切以总参数 presence 为准：
-    ///   ① 总参数里标了 isPicked 且仍在线的那台 → 用它
-    ///   ② 只有一台在线 → 自动选它
-    ///   ③ 多台且没人被标记 → nil（界面显示「请选择」）
+    /// 当前生效的设备 —— 投屏目标**只认用户最后选的那台**：
+    ///   ① 用户手选的那台（userSelectedSerial）且仍在线 → 就是它，**绝不换人**
+    ///   ② 没有手选、且只有一台在线 → 自动选它（同时清掉其他设备残留的已选标记）
+    ///   ③ 其余一律 nil（界面显示「请选择」，启动投屏置灰）
+    ///
+    /// ⛔ 没有任何「找不到就退回第一台 / 退回 USB」的兜底 —— 选 A 投 B 就是这么来的。
+    ///    手选那台不在了，就老老实实回到无人被选中的状态。
     var activeSerial: String? {
-        // ① 从总参数读"谁被选中了、且在线"。
+        // ① 只认「用户最后选的那台」：标记（isPicked）与 userSelectedSerial 必须同时成立。
         //    双在线时同一台机器有两条链路，优先返回**无线那条**（与 1 号卡的 primary 一致），
         //    否则返回哪条取决于 devices 的遍历顺序，界面会不稳定。
         var pickedWireless: String?
@@ -1709,10 +1720,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         for row in mergedDevices {
             guard let d = row.wireless ?? row.usb ?? row.other, d.online else { continue }
             let k = deviceKey(d)
-            let st = presence[k]
-            guard (st?.isOnline ?? d.online) else { continue }
+            guard (presence[k]?.isOnline ?? d.online) else { continue }
             onlineSerials.append(d.serial)
-            guard st?.isPicked == true else { continue }
+            guard !userSelectedSerial.isEmpty, k == userSelectedSerial,
+                  presence[k]?.isPicked == true else { continue }
             if !d.isUSB, pickedWireless == nil {
                 pickedWireless = d.serial
             }
@@ -1720,15 +1731,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         if let p = pickedWireless ?? pickedAny { return p }
         // ② 只有一台在线 → 就是它（一台 offline + 一台在线，应当自动选在线那台）
-        //    - 设备栏有 2 行及以上：这是"多设备里挑一台"，属于真正的选择 → 显示彩色圈
-        //    - 只有 1 行：根本没有可选对象，内部选中即可，不显示选择圈
+        //    ⚠️ 自动选中**不写「已选」标记**（isPicked）：标记只属于用户手点。
+        //    只有一个在线设备时界面上本来就不出现选择控件；万一之后第二台上线，
+        //    自动选中留下的标记会变成「有胶囊却投不了」的孤儿标记。
         if onlineSerials.count == 1 {
             let only = onlineSerials[0]
-            if mergedDevices.count > 1,
-               let k = devices.first(where: { $0.serial == only }).map({ deviceKey($0) }),
-               var st = presence[k], !st.isPicked {
-                st.isPicked = true
-                presence[k] = st
+            // 顺手清掉其他设备残留的已选标记（掉线那台的标记不会自己消失，
+            // 不清就可能同时出现两个「已选」）。
+            for key in Array(presence.keys) where presence[key]?.isPicked == true {
+                presence[key]?.isPicked = false
+                debugLog("[选择] 只剩 \(only) 在线，清掉 \(key) 残留的已选标记")
             }
             return only
         }
@@ -1755,21 +1767,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard !blockedByHealing() else { return }
 
         debugLog("[操作] 点「选用」→ \(serial)")
-        userSelectedSerial = serial
-        targetSerial = serial
         let dev = devices.first { $0.serial == serial }
         // USB 设备 serial 是 SN（无冒号），无线设备 serial 是 ip:port
         let isUSB = dev?.isUSB ?? false
-        let sn = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
+        let snKey = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
+        // 「最后选的那台」一律记身份（SN），投屏目标只认它
+        userSelectedSerial = snKey
+        targetSerial = serial
         // 选 USB 时没有 IP（USB 不走网络），ip 置空；选无线时才填 IP
         let ip = isUSB ? "" : String(serial.split(separator: ":").first ?? "")
         let model = dev?.model ?? record?.model ?? ""
         let rec = DeviceRecord(ip: ip, port: 5555, model: model)
         record = rec
         saveRecord(rec)
-        // 选中状态立刻写进总参数，文案随即从总参数推导，不用等下一轮轮询
-        let snKey = deviceKey(dev ?? Device(serial: serial, state: "device", model: "", isUSB: false))
-        for k in presence.keys {
+        // 选中状态立刻写进总参数，文案随即从总参数推导，不用等下一轮轮询。
+        // ⚠️ 顺带把其他设备的标记全部清掉 —— 任何时刻只允许一台是「已选」。
+        for k in Array(presence.keys) {
             presence[k]?.isPicked = (k == snKey)
         }
         // 不在这里直接写 hint —— 交给 updateHint() 统一按总参数推导，
@@ -1778,9 +1791,51 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let shown = nameFor(serial: snKey, fallback: dev.map { displayName(for: $0) } ?? serial)
         append("👆 手动选用 \(shown)")
         if !demo {
-            refresh()
+            // ⛔ 这里**不再触发 refresh()**：那次刷新会把设备栏整体覆盖、且没有沿用当前行序，
+            //    表现就是「点选用瞬间两行闪换」。轮询本来就在跑，2 秒内自然会更新。
             updateHint()
         }
+    }
+
+    /// 用户主动取消选择（点「已选」胶囊）→ 回到**无人被选中**的状态。
+    /// 标记与「最后选的那台」一起清掉，1 号卡 / 启动投屏按钮随之回到「请选择」。
+    func unchoose() {
+        guard !blockedByHealing() else { return }
+
+        let key = userSelectedSerial
+        for k in Array(presence.keys) {
+            presence[k]?.isPicked = false
+        }
+        userSelectedSerial = ""
+        targetSerial = ""
+        debugLog("[操作] 点「已选」取消选择 → \(key.isEmpty ? "(无)" : key)")
+        append("↩️ 已取消选择，请重新选用一台设备")
+        updateHint()
+    }
+
+    /// 对账：用户手选的那台如果已经掉线 → 清掉它的「已选」标记和「最后选的」记录，
+    /// 整体回到无人被选中的状态。**绝不允许标记或投屏目标落到别的设备上。**
+    ///
+    /// 只在主线程调用（会改 @Published）。掉线判定一律交给轮询，
+    /// 这里不主动去问 adb —— 主动问会和轮询打架。
+    private func reconcileUserPick() {
+        guard !userSelectedSerial.isEmpty else { return }
+        // 扫描 / 识别 / 重新探测期间总参数正在重建，这时的"查不到"不算掉线
+        guard !scanRunning, !redetecting, !identifying, !progressFilling else { return }
+        let key = userSelectedSerial
+        // 记录还在且仍在线 → 没事（presence 是唯一真相源）
+        if let st = presence[key], st.isOnline { return }
+        // 总参数里查不到 / 已标离线：再确认一次设备栏里确实没有它在线，
+        // 防止总参数正在重建时误判成掉线、白白取消用户的选择
+        if devices.contains(where: { deviceKey($0) == key && $0.online }) { return }
+        for k in Array(presence.keys) {
+            presence[k]?.isPicked = false
+        }
+        userSelectedSerial = ""
+        targetSerial = ""
+        let n = nameFor(serial: key, fallback: key)
+        debugLog("[选择] 手选设备 \(key) 已掉线 → 清空已选标记与「最后选的」")
+        append("📴 \(n) 已掉线，已自动取消选择")
     }
 
 
@@ -1795,8 +1850,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     var targetDevice: Device? {
-        if let s = activeSerial, let d = devices.first(where: { $0.serial == s && $0.online }) { return d }
-        return usbDevice
+        // ⛔ 没有兜底：找不到用户选的那台就是找不到，绝不退回「任意一台插着线的 USB」。
+        //    那条兜底正是「选 A 投 B」的来源之一。
+        guard let s = activeSerial else { return nil }
+        return devices.first { $0.serial == s && $0.online }
     }
 
     private func syncTarget() {
@@ -2308,7 +2365,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         record = rec
         saveRecord(rec)
         targetSerial = d.addr
-        userSelectedSerial = d.addr
+        // 「最后选的那台」一律记身份（SN），别记地址 —— 投屏目标只认身份
+        let sn = d.serial.isEmpty ? d.addr : d.serial
+        userSelectedSerial = sn
+        for k in Array(presence.keys) {
+            presence[k]?.isPicked = (k == sn)
+        }
         hint = "已选定 \(d.title)（\(displayAddr(d.addr))）"
         append("✅ 已选定 \(d.title) · \(displayAddr(d.addr))")
         if demo {
@@ -2640,6 +2702,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             prevAlias = serialAlias
         }
         presence.removeAll()        // 总状态同步清空
+        // 「最后选的那台」跟着清：标记已经随总参数一起没了，留着只会对不上
+        userSelectedSerial = ""
+        targetSerial = ""
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
@@ -3017,7 +3082,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let k = deviceKey(d)
             onlineKeys.insert(k)
             if firstOnline == nil { firstOnline = d.serial }
-            if presence[k]?.isPicked == true, pickedSerial == nil {
+            // 与 activeSerial 同一规则：只认「用户最后选的那台」
+            if !userSelectedSerial.isEmpty, k == userSelectedSerial,
+               presence[k]?.isPicked == true, pickedSerial == nil {
                 pickedSerial = d.serial
             }
         }
@@ -3431,19 +3498,26 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard ready else { hint = "组件缺失，无法启动"; return }
         guard !running else { return }
 
-        var args: [String] = []
-        if let t = targetDevice {
-            args += ["-s", t.serial]
-        } else {
-            hint = "没有可用设备。请插线，或先连接无线"
+        // ⛔ 投屏目标只有一种来源：用户最后选的那台（activeSerial）。
+        //    没有就直说「没选定」，绝不临时换一台投。
+        guard let t = targetDevice else {
+            if userSelectedSerial.isEmpty {
+                hint = "还没有选定设备，请先点「选用」"
+                append("⚠️ 还没选定设备，请先在设备栏点「选用」")
+            } else {
+                hint = "选定的设备当前不可用，无法投屏"
+                append("⚠️ 选定的设备当前不可用，无法投屏（不会改投其他设备）")
+            }
+            debugLog("[投屏] 启动被拒：targetDevice 为空（userSelected=\(userSelectedSerial)）")
             return
         }
 
+        var args: [String] = []
+        args += ["-s", t.serial]
+
         // 窗口标题用设备市场名（HUAWEI P50），scrcpy 默认给的是型号代号（ABR-AL00）
-        if let t = targetDevice {
-            let title = nameFor(serial: deviceKey(t), fallback: displayName(for: t))
-            if !title.isEmpty { args += ["--window-title", title] }
-        }
+        let title = nameFor(serial: deviceKey(t), fallback: displayName(for: t))
+        if !title.isEmpty { args += ["--window-title", title] }
 
         if prefs.maxSize != "0" { args += ["-m", prefs.maxSize] }
         args += ["-b", prefs.bitrate]

@@ -1299,10 +1299,14 @@ struct ContentView: View {
                 let primSerial = prim.serial
                 // 选中判断直接问总参数（USB/WiFi 任一链路命中即算选中），与 win 一致
                 let picked = model.isPicked(m)
-                Button(picked ? "已选" : "选用") { model.choose(primSerial) }
-                    .buttonStyle(picked ? AnyButtonStyle(PickedCapsuleStyle())
-                                        : AnyButtonStyle(PillButtonStyle(compact: true)))
-                    .disabled(picked)
+                if picked {
+                    // 「已选」胶囊可以点：点击 = 取消选择，回到无人被选中
+                    Button { model.unchoose() } label: { Text("已选") }
+                        .buttonStyle(PickedCapsuleStyle())
+                } else {
+                    Button("选用") { model.choose(primSerial) }
+                        .buttonStyle(PillButtonStyle(compact: true))
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -1521,6 +1525,7 @@ struct PickedCapsuleStyle: ButtonStyle {
     private struct PickedBody: View {
         let configuration: Configuration
         @State private var angle: Double = 0        // 边框流转角度
+        @State private var hovering = false        // 鼠标悬停：外圈向外扩 1px
 
         var body: some View {
             configuration.label
@@ -1548,6 +1553,14 @@ struct PickedCapsuleStyle: ButtonStyle {
                             lineWidth: 2
                         )
                 )
+                .overlay(
+                    // 悬停时在彩色边框**外面**再套一圈 1px —— 唯一的「可以点」提示，
+                    // 其余外观（文字、底色、彩边）一律不动。
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.black.opacity(hovering ? 0.30 : 0), lineWidth: 1)
+                        .padding(-1)
+                )
+                .onHover { hovering = $0 }
                 .onAppear {
                     withAnimation(.linear(duration: 3).repeatForever(autoreverses: false)) {
                         angle = 360
