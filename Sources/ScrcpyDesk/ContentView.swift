@@ -1526,52 +1526,111 @@ struct PickedCapsuleStyle: ButtonStyle {
         let configuration: Configuration
         @State private var angle: Double = 0        // 边框流转角度
         @State private var hovering = false        // 鼠标悬停：外圈向外扩 1px
+        @State private var tipVisible = false      // 冒泡提示是否已经浮出
+        @State private var tipTask: Task<Void, Never>?
+
+        /// 冒泡延迟（秒）。系统自带的 `.help()` 延迟太久（实测要等一两秒），
+        /// 2026-12-14 用户要求「和 win 一样」—— Windows 原生 title 冒泡的默认延迟是 0.5 秒。
+        private static let tipDelay: TimeInterval = 0.5
 
         var body: some View {
             // ⚠️ 文字**恒为「已选」**（2026-12-14 用户定）：原来悬停时会变成「取消」，
             // 实测体验不好 —— 字一变就像状态变了，容易看成「已经取消」。
-            // 悬停提示只保留两样：外圈向外扩 1px + 「点击取消选择」的冒泡提示（`.help`）。
+            // 悬停提示只保留两样：外圈向外扩 1px + 「点击取消选择」的冒泡提示。
             // 与 Windows 端一致（win 是 `title="点击取消选择"`）。
             configuration.label
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Color.black.opacity(0.80))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.94))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            AngularGradient(
-                                gradient: Gradient(colors: [
-                                    Color(red: 0.36, green: 0.42, blue: 0.95),
-                                    Color(red: 0.90, green: 0.35, blue: 0.75),
-                                    Color(red: 0.30, green: 0.80, blue: 0.70),
-                                    Color(red: 0.36, green: 0.42, blue: 0.95),
-                                ]),
-                                center: .center,
-                                angle: .degrees(angle)
-                            ),
-                            lineWidth: 2
-                        )
-                )
-                .overlay(
-                    // 悬停时在彩色边框**外面**再套一圈 1px。
-                    // 底色与彩边一律不动。
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.black.opacity(hovering ? 0.30 : 0), lineWidth: 1)
-                        .padding(-1)
-                )
-                // 冒泡提示：悬停一会儿浮出「点击取消选择」（与 Windows 端 title 一致）
-                .help("点击取消选择")
-                .onHover { hovering = $0 }
+                .background(capsuleFill)
+                .overlay(flowBorder)
+                .overlay(hoverRing)
+                // ⚠️ 冒泡提示**自己画**，不用系统的 `.help()` ——
+                // `.help()` 的延迟由系统定、实测太久；这里延迟自己控制（0.5 秒，与 win 对齐）。
+                .overlay(alignment: .top) { tipBubble }
+                .accessibilityHint("点击取消选择")
+                .onHover(perform: handleHover)
+                .onDisappear { tipTask?.cancel() }
                 .onAppear {
                     withAnimation(.linear(duration: 3).repeatForever(autoreverses: false)) {
                         angle = 360
                     }
                 }
+        }
+
+        // ⚠️ 下面几块**必须拆开写**：合成一个长链时编译器推不出类型
+        // （报 "unable to type-check this expression in reasonable time"）。
+
+        private var capsuleFill: some View {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(0.94))
+        }
+
+        /// 2px 彩色流转边框（角度随时间转）
+        private var flowBorder: some View {
+            let colors: [Color] = [
+                Color(red: 0.36, green: 0.42, blue: 0.95),
+                Color(red: 0.90, green: 0.35, blue: 0.75),
+                Color(red: 0.30, green: 0.80, blue: 0.70),
+                Color(red: 0.36, green: 0.42, blue: 0.95),
+            ]
+            return RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    AngularGradient(gradient: Gradient(colors: colors),
+                                    center: .center,
+                                    angle: .degrees(angle)),
+                    lineWidth: 2
+                )
+        }
+
+        /// 悬停时在彩色边框**外面**再套一圈 1px。底色与彩边一律不动。
+        private var hoverRing: some View {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.black.opacity(hovering ? 0.30 : 0), lineWidth: 1)
+                .padding(-1)
+        }
+
+        /// 「点击取消选择」冒泡。深浅两套配色自动跟随系统（浅色 = 白底黑字，深色 = 深灰底白字）。
+        /// ⚠️ 不要用 `NSColor.toolTipColor` / `toolTipTextColor` —— 当前 SDK 里没有这两个成员。
+        @ViewBuilder
+        private var tipBubble: some View {
+            if tipVisible {
+                Text("点击取消选择")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(nsColor: .labelColor))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
+                    .fixedSize()
+                    .offset(y: -24)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+
+        /// 悬停：外圈立刻出，冒泡延迟 0.5 秒后浮出；移开立刻收。
+        private func handleHover(_ inside: Bool) {
+            hovering = inside
+            tipTask?.cancel()
+            if inside {
+                let nanos = UInt64(Self.tipDelay * 1_000_000_000)
+                tipTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: nanos)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.12)) { tipVisible = true }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.08)) { tipVisible = false }
+            }
         }
     }
 }
