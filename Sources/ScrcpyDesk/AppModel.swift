@@ -582,6 +582,11 @@ final class AppModel: ObservableObject {
                     return
                 }
                 self.debugLog("[自动重连] \(addr) 成功，SN 核对通过")
+                // ⚠️ 2026-12-14 修：连上并核对通过后**当场标回在线**，
+                //    不能再干等下一轮轮询 —— 原来"下一轮轮询会认出来"的前提
+                //    在「地址→SN 没固化」时不成立，结果是每秒重连一次空转。
+                //    顺便固化映射 + 合并掉可能裂出来的地址记录。
+                self.main { self.markWifiOnline(sn: got, addr: addr) }
             }
         }
     }
@@ -2001,10 +2006,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.record = rec
                 self.saveRecord(rec)
                 self.rememberMeta(meta, serial: usb.serial, ip: ip)
+                // ⚠️ 固化「无线地址 → SN」（2026-12-14 修）：
+                //    切无线之后，轮询看到的是无线地址；没有这条映射，
+                //    同一台设备就会裂成两条记录 —— 序列号那条被判离线、
+                //    地址那条是全新的空记录，名字退化成型号代号（ABR-AL00）。
+                //    这是合法途径：SN 是刚从这台设备读到的，不是由 IP 反查。
+                if !meta.sn.isEmpty {
+                    self.serialAlias["\(ip):5555"] = meta.sn
+                    self.debugLog("[身份] 固化地址→SN：\(ip):5555 → \(meta.sn)")
+                }
             }
             let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
             self.append("📝 已记录 \(ip)（\(shown)）")
-            self.enableTCPIP(usbSerial: usb.serial, ip: ip)
+            self.enableTCPIP(usbSerial: usb.serial, ip: ip, sn: meta.sn)
         }
     }
 
@@ -2306,7 +2320,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             .output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func enableTCPIP(usbSerial: String, ip: String) {
+    private func enableTCPIP(usbSerial: String, ip: String, sn: String) {
         let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: Timeout.adbConnect)
         append("adb tcpip 5555 → \(t.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         var opened = false
@@ -2322,10 +2336,44 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.wiredFallback = false
                 self.wiredReason = ""
                 self.hint = "已切到无线 \(ip)，可以拔线了"
+                // 无线连上了：把这台标成「有无线 + 在线」，并合并掉可能已经裂出来的地址记录。
+                // （2026-12-14 修：切无线时手机上调试服务会重启一次，轮询可能抢先建了地址记录）
+                self.markWifiOnline(sn: sn.isEmpty ? usbSerial : sn, addr: "\(ip):5555")
             }
             self.busy = false
             self.refresh()
         }
+    }
+
+    /// 无线链路连上后：把总参数里这台设备标成「有无线 + 在线」，
+    /// 并把同一地址的重复记录（地址 key）合并进序列号那条再删掉。
+    ///
+    /// ⚠️ 只按「地址 key 与这台设备的地址完全相同」精确匹配，
+    /// ⛔ 不做任何「由 IP 反查 SN」的推断。
+    private func markWifiOnline(sn: String, addr: String) {
+        guard !sn.isEmpty else { return }
+        if !addr.isEmpty { serialAlias[addr] = sn }
+        var st = presence[sn] ?? DevicePresence()
+        st.hasWifi = true
+        st.isOnline = true
+        if st.serial.isEmpty { st.serial = sn }
+        if !addr.isEmpty, let ip = addr.split(separator: ":").first.map(String.init), st.lastIP.isEmpty {
+            st.lastIP = ip
+        }
+        // 合并删除重复的地址记录（它的信息补进序列号那条）
+        if !addr.isEmpty, addr != sn, let old = presence[addr] {
+            if st.brand.isEmpty { st.brand = old.brand }
+            if st.model.isEmpty { st.model = old.model }
+            if st.market.isEmpty { st.market = old.market }
+            if st.android.isEmpty { st.android = old.android }
+            if st.name.isEmpty { st.name = old.name }
+            if st.lastIP.isEmpty { st.lastIP = old.lastIP }
+            if old.isTV { st.isTV = true }
+            presence.removeValue(forKey: addr)
+            debugLog("[总参数] \(addr) 与 \(sn) 是同一台设备，已合并删除")
+        }
+        presence[sn] = st
+        debugLog("[总参数] \(sn) 无线已连上（\(addr)），标记为在线")
     }
 
     // MARK: 连接
@@ -2370,7 +2418,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if ok {
                 let meta = self.fetchMeta(serial: addr)
                 model = meta.model
-                self.main { self.rememberMeta(meta, serial: meta.sn, ip: ip) }
+                self.main {
+                    self.rememberMeta(meta, serial: addr, ip: ip)
+                    // 连上后当场把总参数标回在线，并合并掉可能已经裂出来的地址记录
+                    //（2026-12-14 修：与自动重连、切无线同一条修法）
+                    if !meta.sn.isEmpty { self.markWifiOnline(sn: meta.sn, addr: addr) }
+                }
             }
             self.main {
                 completion(ok, model)
@@ -3448,6 +3501,18 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 固化「地址 → SN」映射：这是唯一允许的"从地址得到 SN"的途径（连接设备读到的）
         if !serial.isEmpty, !meta.sn.isEmpty {
             serialAlias[serial] = meta.sn
+        }
+        // ⚠️ 2026-12-14 修：**按 IP 也要固化一次**。
+        //    很多调用点传进来的 serial 已经是 SN 了（identifyOnline / connectCandidate），
+        //    只写 serialAlias[serial] 等于「SN 映射自己」，无线地址永远查不到 SN ——
+        //    同一台设备就会裂成两条记录（序列号那条离线、地址那条是空记录），
+        //    界面上名字退化成型号代号（ABR-AL00）。
+        if !ip.isEmpty, !meta.sn.isEmpty {
+            let addr = "\(ip):\(record?.port ?? 5555)"
+            if serialAlias[addr] != meta.sn {
+                serialAlias[addr] = meta.sn
+                debugLog("[身份] 固化地址→SN：\(addr) → \(meta.sn)")
+            }
         }
         var st = presence[key] ?? DevicePresence()
         st.apply(kd, displayName: displayName)
