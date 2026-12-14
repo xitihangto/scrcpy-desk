@@ -293,10 +293,14 @@ final class AppModel: ObservableObject {
     private var identifiedThisSession = Set<String>()
     private var lastLoggedHint = ""
     private var identifiedSerials = Set<String>()
-    /// 补识别时「连续读不到」的计数（按 SN 记，2026-12-14 用户定）：
-    /// **读到 SN 的前提下**，品牌 / 内部机型 / 市场名里任一项**连续 2 次**读不到，就不再补识别了 ——
+    /// 补识别时「连续读不到」的计数（2026-12-14 用户定）：
+    /// 品牌 / 内部机型 / 市场名里任一项**连续 2 次**读不到，就不再补识别了 ——
     /// 否则每 2 秒白跑一次 getprop，永远不收敛。某一项读到了就把那一项清零（必须是「连续」）。
+    /// 有 SN 就按 SN 记；SN 本身读不到时没有身份可用，就按这台设备当前的 serial 记。
     private var metaMissStreak: [String: (brand: Int, model: Int, market: Int)] = [:]
+    /// 整条读取全空（**连 SN 都读不到**）时的连续失败计数（按设备当前的 serial 记）：
+    /// 连续 2 次就定案，不再每 2 秒重试（用户定：SN 索性也加 2 次上限）。读到了就清零。
+    private var snMissStreak: [String: Int] = [:]
     /// 已经「定案」的设备：上面任一项连续 2 次读不到，之后不再补识别。
     /// 重新探测 / 重置 App / 新一轮扫描都会清空，给设备一次重新来过的机会。
     private var metaSettled = Set<String>()
@@ -1278,7 +1282,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         for dev in list where dev.online {
             // 已经识别过 **且** presence 里确实有名字 → 不用再问
             if identifiedThisSession.contains(dev.serial), presenceHasName(for: dev) { continue }
-            // 已经定案（品牌 / 内部机型 / 市场名里某一项连续 2 次读不到）→ 不再白跑 getprop
+            // 已经定案（品牌 / 内部机型 / 市场名某一项连续 2 次读不到，或连 SN 都连续 2 次读不到）→ 不再白跑 getprop
             if metaSettled.contains(dev.serial) || metaSettled.contains(deviceKey(dev)) { continue }
             identifiedThisSession.insert(dev.serial)
             // 只有 ip:port 形式才取 IP；USB 的 serial 是纯 SN，取不出来就留空，
@@ -1290,23 +1294,35 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard !meta.brand.isEmpty || !meta.model.isEmpty || !meta.sn.isEmpty else {
                 // ⚠️ **只进隐式日志，绝不写界面日志区**（2026-12-14 用户定）：
                 // 读不到任何东西时下一轮还会再试，2 秒一轮写进显式日志就是刷屏。
-                debugLog("[识别] \(displayAddr(dev.serial)) 型号读取失败，下一轮再试")
+                // 连 SN 都读不到也算一次失败：连续 2 次就定案，不再每 2 秒白跑（用户定：SN 也加 2 次上限）。
+                let n = (snMissStreak[dev.serial] ?? 0) + 1
+                snMissStreak[dev.serial] = n
+                if n >= 2 {
+                    // 身份与地址两种 key 都记一份：轮询里无线设备是按地址进来的
+                    metaSettled.insert(dev.serial)
+                    metaSettled.insert(deviceKey(dev))
+                    debugLog("[识别] \(displayAddr(dev.serial)) 连续 2 次什么都读不到（连 SN 都没有），不再补识别")
+                } else {
+                    debugLog("[识别] \(displayAddr(dev.serial)) 型号读取失败，下一轮再试（连续 \(n)/2）")
+                }
                 continue
             }
-            // 读到 SN 的前提下数一数：哪一项连续读不到（用户定的上限是 2 次）。
-            // 读到了就把那一项清零 —— 必须是「连续」才算，偶发一次读不到不算定案。
-            if !meta.sn.isEmpty {
-                var s = metaMissStreak[meta.sn] ?? (brand: 0, model: 0, market: 0)
-                s.brand = meta.brand.isEmpty ? s.brand + 1 : 0
-                s.model = meta.model.isEmpty ? s.model + 1 : 0
-                s.market = meta.market.isEmpty ? s.market + 1 : 0
-                metaMissStreak[meta.sn] = s
-                if s.brand >= 2 || s.model >= 2 || s.market >= 2 {
-                    // 身份与地址两种 key 都记一份：轮询里无线设备是按地址进来的
-                    metaSettled.insert(meta.sn)
-                    metaSettled.insert(dev.serial)
-                    debugLog("[识别] \(meta.sn) 连续 2 次读不到（品牌 \(s.brand) / 内部机型 \(s.model) / 市场名 \(s.market)），不再补识别")
-                }
+            // 读到东西了：SN 那一路的连续失败计数清零（必须是「连续」才算）
+            snMissStreak[dev.serial] = 0
+            // 数一数哪一项连续读不到（用户定的上限是 2 次）。读到了就把那一项清零 —— 必须「连续」才算。
+            // 有 SN 就按 SN 记；SN 读不到时没有身份可用，按这台设备当前的 serial 记。
+            // ⚠️ 不能只在「读到 SN」时才数：SN 读不到、但品牌和市场名也读不到（只有机型代号）的情况
+            //    同样会每 2 秒重试一次，必须一起封顶。
+            let streakKey = meta.sn.isEmpty ? dev.serial : meta.sn
+            var s = metaMissStreak[streakKey] ?? (brand: 0, model: 0, market: 0)
+            s.brand = meta.brand.isEmpty ? s.brand + 1 : 0
+            s.model = meta.model.isEmpty ? s.model + 1 : 0
+            s.market = meta.market.isEmpty ? s.market + 1 : 0
+            metaMissStreak[streakKey] = s
+            if s.brand >= 2 || s.model >= 2 || s.market >= 2 {
+                metaSettled.insert(streakKey)
+                metaSettled.insert(dev.serial)
+                debugLog("[识别] \(streakKey) 连续 2 次读不到（品牌 \(s.brand) / 内部机型 \(s.model) / 市场名 \(s.market)），不再补识别")
             }
             let sn = meta.sn.isEmpty ? dev.serial : meta.sn
             main { self.rememberMeta(meta, serial: sn, ip: ip) }
@@ -1633,6 +1649,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         announcedKeys.removeAll()
         snVerifiedAddrs.removeAll()   // 新一轮探测：已核对过的地址重新核对
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：重新探测 = 给设备一次重新来过的机会
+        snMissStreak.removeAll()      // 连 SN 都读不到的连续失败计数也归零，同上
         metaSettled.removeAll()       // 已定案（不再补识别）的设备也归零，同上
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
@@ -2987,6 +3004,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
         snVerifiedAddrs.removeAll() // 已核对过的地址也归零（重置 = 从零开始）
         metaMissStreak.removeAll()  // 补识别计数也归零（重置 = 从零开始）
+        snMissStreak.removeAll()    // 连 SN 都读不到的计数也归零（重置 = 从零开始）
         metaSettled.removeAll()     // 已定案的设备也归零（重置 = 从零开始）
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
@@ -3222,6 +3240,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowOrderNext = 0
         snVerifiedAddrs.removeAll()   // 新一轮扫描：已核对过的地址重新核对
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：新一轮扫描 = 重新来过
+        snMissStreak.removeAll()      // 连 SN 都读不到的连续失败计数也归零，同上
         metaSettled.removeAll()       // 已定案（不再补识别）的设备也归零，同上
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
