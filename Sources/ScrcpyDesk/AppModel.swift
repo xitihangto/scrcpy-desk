@@ -1481,11 +1481,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let onBus = USBProbe.isOnBus(serial: sn)
         defer { lastUSBOnBus = onBus }
         guard let last = lastUSBOnBus, last != onBus else { return }
+        // ⛔ **只进隐式日志，不写界面日志区**（2026-12-15 用户定）：
+        // USB 在不在线，设备栏和 2 号卡已经够明细了；后台细节不必让用户全知道。
+        // 两端一致：win 侧没有这套总线查询（代价太大），所以两边都不出这条显式提示。
+        // 代码保留执行 —— 隐式日志里还能查到，技术排查照样用得上。
         if onBus {
-            append("🔌 USB 物理接入（系统总线已枚举出 \(sn)）")
             debugLog("[USB总线] \(sn) 接入")
         } else {
-            append("🔌 USB 物理移除（系统总线上已没有 \(sn)，线材/接口侧）")
             debugLog("[USB总线] \(sn) 移除")
         }
     }
@@ -1498,7 +1500,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
               !sn.isEmpty, USBProbe.isOnBus(serial: sn) else { return }
         let hasUSBDevice = Self.adbDevices(adbBin).contains { $0.isUSB && $0.online }
         guard !hasUSBDevice else { return }
-        append("🔁 线还在，但 adb 里看不到这台 USB 设备 —— 可在手机上重新允许 USB 调试，或重开 App")
+        // ⛔ 同上：只进隐式日志，不写界面日志区（2026-12-15 用户定，两端一致）。
+        debugLog("[USB诊断] \(sn) 线还在总线上，但 adb 里看不到这台 USB 设备")
         main { self.refresh() }
     }
 
