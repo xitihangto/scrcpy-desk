@@ -753,12 +753,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         debugLog("[选择] 僵死快照作废（\(why)）")
     }
 
-    /// 现在是不是「僵死中 / 恢复宽限内」—— 这段时间**不判掉线**，选择原封不动。
+    /// 现在是不是「自愈中 / 恢复宽限内」—— 这段时间**不判掉线**，选择原封不动。
     ///
-    /// ⚠️ 三条都要判：自愈中、别人的 server 僵死（app 不动手，僵死会一直持续）、
-    /// 恢复后的宽限。只判自愈会漏掉「别人的 server」那一种。
+    /// ⚠️ **只保护真自愈**（2026-12-14 用户定）：
+    /// 「别人的 server」僵死**不在保护范围内** —— 那种情况本来就要用户自己开终端清理，
+    /// 属于用户干预型操作，做完让他再选一次设备也没关系。
+    /// 真自愈则要尽量无打扰：app 自己就能恢复，用户不该被要求重选。
     private var pickHoldNow: Bool {
-        if healing || serverStuckNotified { return true }
+        if healing { return true }
         return Date() < stuckPickHoldUntil
     }
 
@@ -794,11 +796,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let own = (owner?.path == adbBin)
         debugLog("[健康] 5037 占用者：\(owner?.path ?? "查不到")（\(own ? "我们自己的" : "别人的")）")
 
-        // ⚠️ **三条分支之前先拍选择快照**（2026-12-14 用户定）：自己的 / 别人的 / 投屏中，
-        // 全都算。僵死时设备「离线」是假的（app 看不见它，不是设备真走了），
-        // 不拍快照的话选择会被清掉，服务恢复后用户得重选一遍。
-        snapshotPickForStuck()
-
         // 投屏中不自愈（用户 2026-12-13 选 A：自愈会掐断投屏，用户会以为是 app 抽风）
         if running {
             notifyStuck(own: own, reason: "投屏中，不自愈", pid: owner?.pid, path: owner?.path)
@@ -817,6 +814,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             notifyStuck(own: true, reason: "自愈已试满 2 次，放弃", pid: owner?.pid, path: owner?.path)
             return
         }
+
+        // ⚠️ **只有真自愈才拍选择快照**（2026-12-14 用户定）：
+        // 真自愈要尽量无打扰 —— app 自己就能恢复，不该让用户重选设备。
+        // 「别人的 server」和「投屏中」不在此列：前者本来就要用户自己开终端清理
+        // （用户干预型操作，做完再选一次没关系），后者投屏已经被掐断、用户必然要重新操作。
+        snapshotPickForStuck()
 
         healAttempts += 1
         healing = true
