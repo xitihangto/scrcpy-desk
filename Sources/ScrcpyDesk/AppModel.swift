@@ -3560,6 +3560,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if Self.isCodecFailure(line) {
                 DispatchQueue.main.async { self.lastErrorWasCodec = true }
             }
+            // scrcpy 原文一律只进技术日志，绝不上界面（2026-12-14 用户定）
+            self.debugLog("[scrcpy] \(line)")
             if let friendly = Self.friendlyScrcpyLine(line, preferredName: pn) {
                 DispatchQueue.main.async { self.append(friendly) }
             }
@@ -3573,12 +3575,18 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         hint = "投屏启动中…"
     }
 
-    /// 从 scrcpy 输出里只提取两条对用户有用的信息，其余一律丢弃。
+    /// 从 scrcpy 输出里只提取对用户有用的一条信息，其余一律丢弃。
     /// （scrcpy 的日志绝大多数是程序员向的，不该出现在用户界面）
+    ///
+    /// ⛔ 2026-12-14 用户定：**连带 ERROR 的原文也不许上界面**。
+    ///    以前这里有条兜底会把 `"adb push" returned with value 1`、`Server connection failed`
+    ///    这类原文加个 ❌ 搬上界面，用户看到的却是天书。
+    ///    投屏失败时用户只需要知道「投屏意外中断，请检查设备连接状况」（收尾时统一给），
+    ///    具体原因一律进 debug.log。
     static func friendlyScrcpyLine(_ raw: String, preferredName: String = "") -> String? {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if line.isEmpty { return nil }
-        // 投屏服务已起来 → 设备名 + Android 版本
+        // 投屏服务已起来 → 设备名 + Android 版本（唯一一条会上界面的信息）
         if line.range(of: "[server] INFO: Device: ") != nil {
             // scrcpy 给的是 "[品牌] 品牌 型号 (Android x)"，型号往往是代号（ABR-AL00）。
             // 已知市场名时用市场名，只有兜底情况才保留 scrcpy 原文。
@@ -3598,21 +3606,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 return "✅ 投屏已启动：\(line[r.upperBound...])"
             }
         }
-        // 设备不支持当前编码器：这里不输出，统一由 startCodecFallbackCountdown 说明
-        if AppModel.isCodecFailure(line) {
-            return nil
-        }
-        // 画面尺寸：scrcpy 的 stdout 不是终端时是块缓冲，这条日志会憋到进程退出才出来，
-        // 显示出来就是"投屏结束才有尺寸"，纯属误导。直接丢弃。
-        // 致命错误才提示（其余一律不显示）
-        // 编码失败引发的连带错误：对用户没有意义，全部丢弃（真正的提示在收尾时统一给）
-        let noise = ["Demuxer 'video': stream disabled due to connection error",
-                     "Exception on thread Thread[video",
-                     "Demuxer error"]
-        if noise.contains(where: { line.contains($0) }) { return nil }
-        if line.contains("ERROR:") {
-            return "❌ " + line.replacingOccurrences(of: "ERROR: ", with: "")
-        }
+        // 其余一律不显示：
+        // - 编码器不支持 → 统一由 startCodecFallbackCountdown 说明
+        // - 画面尺寸 / 解码器连带报错 / 任何 ERROR → 对用户没有意义，全部丢弃
         return nil
     }
 
@@ -3689,7 +3685,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         codecFallbackTried = false
         lastErrorWasCodec = false
-        append(unexpected ? "⚠️ 投屏意外中断：设备或 Wi-Fi 掉线"
+        append(unexpected ? "⚠️ 投屏意外中断，请检查设备连接状况"
                           : "⏹ 投屏已结束")
 
         if unexpected {
