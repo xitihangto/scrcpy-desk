@@ -313,6 +313,15 @@ final class AppModel: ObservableObject {
     /// 已经「定案」的设备：上面任一项连续 2 次读不到，之后不再补识别。
     /// 重新探测 / 重置 App / 新一轮扫描都会清空，给设备一次重新来过的机会。
     private var metaSettled = Set<String>()
+    /// 本轮新出现、**还没识别完**的设备（按总参数 key 记）。
+    ///
+    /// 新设备必须等机型信息拿全了再一起上屏 —— 先上屏一个退化的型号代号（ABR-AL00）、
+    /// 识别完再变成真名字（HUAWEI P50），界面上就是一次「信息闪」（2026-12-14 用户复测抓到）。
+    /// 固定流程的铁律是「设备栏与卡片同一帧出现、不许跳变不许闪」，这里同理。
+    /// 识别完（或识别失败）就放行，放行那一刻行与「列表加入」日志同一帧出。
+    private var pendingIdentify = Set<String>()
+    /// 设备栏信息快照（调试用）：内容变了才打一行，避免每 2 秒刷屏。
+    private var lastRowSignature = ""
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
     private let demo = CommandLine.arguments.contains("--demo-two")
@@ -1070,9 +1079,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
             self.checkUSBWifi(list, port: self.record?.port ?? 5555)
             self.main {
-                let after = list.map { "\($0.serial):\($0.state)" }
-                self.devices = self.keepRowOrder(self.withHandshakingPlaceholders(list))
+                // ⚠️ **先识别、后上屏**（2026-12-14 用户定）：新设备必须等机型信息拿全了再一起出现，
+                //    否则会先闪一个退化的型号代号（ABR-AL00）、识别完再变成真名字（HUAWEI P50）。
                 self.identifyOnline(list)
+                self.releasePendingIdentify(list)
+                let after = list.map { "\($0.serial):\($0.state)" }
+                let shown = list.filter { !self.pendingIdentify.contains(self.deviceKey($0)) }
+                self.devices = self.keepRowOrder(self.withHandshakingPlaceholders(shown))
+                self.logRowSnapshot()
                 if self.running && after.isEmpty {
                     self.append("⚠️ 投屏中 adb 设备列表变空（USB 也掉了）—— 此时不是 app 主动断开")
                 }
@@ -1659,6 +1673,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         snVerifiedAddrs.removeAll()   // 新一轮探测：已核对过的地址重新核对
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：重新探测 = 给设备一次重新来过的机会
         snMissStreak.removeAll()      // 连 SN 都读不到的连续失败计数也归零，同上
+        pendingIdentify.removeAll()   // 待识别的新设备也归零：重新探测 = 一切重来
         metaSettled.removeAll()       // 已定案（不再补识别）的设备也归零，同上
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
@@ -2007,12 +2022,46 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private func withHandshakingPlaceholders(_ list: [Device]) -> [Device] {
         var out = list
         for (key, st) in presence where st.isOnline && st.hasUSB {
+            if pendingIdentify.contains(key) { continue }   // 待识别的先不补占位
             let sn = !st.serial.isEmpty ? st.serial : key
             guard !sn.isEmpty, !sn.contains(":") else { continue }
             if out.contains(where: { $0.serial == sn || deviceKey($0) == key }) { continue }
             out.append(Device(serial: sn, state: "authorizing", model: st.model, isUSB: true))
         }
         return out
+    }
+
+    /// 放行「待识别」的新设备：识别完（或识别失败）就和设备行**同一帧**一起上屏。
+    /// 这一轮不在线（还在握手）的先不放，等它真正在线、被识别过再说。
+    private func releasePendingIdentify(_ list: [Device]) {
+        guard !pendingIdentify.isEmpty else { return }
+        let onlineKeys = Set(list.filter { $0.online }.map { deviceKey($0) })
+        for key in Array(pendingIdentify) where onlineKeys.contains(key) {
+            pendingIdentify.remove(key)
+            guard let st = presence[key] else { continue }
+            let n = nameFor(serial: key, fallback: st.name)
+            let isTV = st.isTV
+            let icon = isTV ? "🖥" : "📱"
+            let kind = isTV ? "电视/盒子" : "手机/平板"
+            append("\(icon) 列表加入已识别设备（\(kind)）：\(n)")
+            debugLog("[上屏] \(key) 识别完成，放行上屏：\(n)（品牌「\(st.brand)」市场名「\(st.market)」）")
+        }
+    }
+
+    /// 设备栏信息快照（调试用，2026-12-14 用户要求加）：
+    /// 行的内容变了才打一行，每行写清「身份 / 显示名 / adb 状态 / 名字来源」，
+    /// 用来确认「上屏那一刻信息就是全的」，没有先出半成品再变。
+    private func logRowSnapshot() {
+        let rows = mergedDevices
+        let sig = rows.map { m -> String in
+            let d = m.primary
+            let st = presence[m.key]
+            let identified = !(st?.brand.isEmpty ?? true) || !(st?.market.isEmpty ?? true)
+            return "\(m.key)|\(displayName(for: d))|\(d.state)|\(identified ? "已识别" : "退化名字")"
+        }.joined(separator: " ;; ")
+        guard sig != lastRowSignature else { return }
+        lastRowSignature = sig
+        debugLog("[设备栏] \(rows.count) 行：\(sig.isEmpty ? "(空)" : sig)")
     }
 
     /// 把 USB / 无线按设备号合并，顺序按首次出现
@@ -2064,6 +2113,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         func appendOfflineRow(_ key: String, _ st: DevicePresence) {
             if onlineSNs.contains(key) { return }
+            // 待识别的新设备先不上屏：等机型信息拿全了再一起出现（否则会闪半成品名字）
+            if pendingIdentify.contains(key) { return }
             if !st.serial.isEmpty, seenSN.contains(st.serial) { return }
             if !st.lastIP.isEmpty, coveredAddr.contains("\(st.lastIP):5555") { return }
             guard !st.serial.isEmpty || !st.name.isEmpty || !st.model.isEmpty else { return }
@@ -2582,6 +2633,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var seenKeys = Set<String>()
         for key in usbKeys.union(wifiKeys) {
             seenKeys.insert(key)
+            // 新出现的设备：先记成「待识别」，识别完再一起上屏（否则会先闪一个半成品名字）
+            if oldPresence[key] == nil { pendingIdentify.insert(key) }
             var st = presence[key] ?? DevicePresence()
             let hadWifi = st.hasWifi
             st.hasUSB = usbKeys.contains(key)
@@ -2685,6 +2738,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 st.hasWifi = false
                 st.probed = false
                 presence[key] = st
+                pendingIdentify.remove(key)   // 真掉线了就别再等识别，让离线行正常显示
                 debugLog("[总参数] \(key) 确认掉线（保留行）")
             }
         }
@@ -2722,6 +2776,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
         }
         for (key, now) in presence where oldPresence[key] == nil {
+            // 待识别的设备先不报「列表加入」—— 等识别完、名字拿全了再和设备行同一帧一起出
+            if pendingIdentify.contains(key) { continue }
             let n = self.nameFor(serial: key, fallback: now.name)
             let isTV = self.presence[key]?.isTV ?? false
             let icon = isTV ? "🖥" : "📱"
@@ -3084,6 +3140,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         snVerifiedAddrs.removeAll() // 已核对过的地址也归零（重置 = 从零开始）
         metaMissStreak.removeAll()  // 补识别计数也归零（重置 = 从零开始）
         snMissStreak.removeAll()    // 连 SN 都读不到的计数也归零（重置 = 从零开始）
+        pendingIdentify.removeAll() // 待识别的新设备也归零（重置 = 从零开始）
         metaSettled.removeAll()     // 已定案的设备也归零（重置 = 从零开始）
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
@@ -3320,6 +3377,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         snVerifiedAddrs.removeAll()   // 新一轮扫描：已核对过的地址重新核对
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：新一轮扫描 = 重新来过
         snMissStreak.removeAll()      // 连 SN 都读不到的连续失败计数也归零，同上
+        pendingIdentify.removeAll()   // 待识别的新设备也归零：新一轮扫描 = 一切重来
         metaSettled.removeAll()       // 已定案（不再补识别）的设备也归零，同上
         lastReviveScanAt = nil        // 复活扫描的节流也归零
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
