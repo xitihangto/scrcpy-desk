@@ -661,7 +661,7 @@ struct ContentView: View {
                 Text("Scrcpy Desk")
                     .font(.system(size: 13.5, weight: .bold))
                     .fixedSize()
-                Text("安卓投屏")
+                Text("无线投屏")
                     .font(.system(size: 8.5, weight: .semibold))
                     .tracking(0.4)
                     .foregroundStyle(.white)
@@ -1026,7 +1026,7 @@ struct ContentView: View {
             Spacer(minLength: 4)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("把 scrcpy 包成图形界面：插线读 IP、网络探测、挑画质、一键投屏。")
+                Text("把 scrcpy 包成图形界面：插线读 IP、切无线、挑画质、一键投屏。")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.ink.opacity(0.78))
                     .lineLimit(3)
@@ -1035,7 +1035,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     bullet("局域网探测 + mDNS，没连也能认出是哪台")
                     bullet("品牌型号、画质参数、上次 IP 自动记住")
-                    bullet("USB 插线自动探测 IP")
+                    bullet("USB 插线自动切无线，拔线后照常投")
                 }
                 .padding(.top, 1)
             }

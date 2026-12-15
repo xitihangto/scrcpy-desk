@@ -1576,7 +1576,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard wirelessDevices.isEmpty else { return }      // 无线已经连着就不折腾
         guard usb.serial != autoDetectedUSB else { return }
         autoDetectedUSB = usb.serial
-        append("🔌 检测到 USB 设备 \(usb.serial)，自动探测 IP…（不会自动切无线）")
+        append("🔌 检测到 USB 设备 \(usb.serial)，自动探测 IP…")
         detectAndRecordIP()
     }
 
@@ -2663,7 +2663,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         } else if wirelessDevice != nil {
             hint = "已就绪 · 可投屏"      // 已连接不再单独说，避免和卡片上的「无线已连接」重复
         } else if usbPresent != nil {
-            hint = "检测到 USB 设备，正在探测 IP"
+            hint = "检测到 USB 设备，正在准备切无线"
         } else if offlineDevice != nil {
             hint = "设备离线，点「连接」重连"
         } else {
@@ -2693,11 +2693,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard !self.healing else { return }
             let ip = self.fetchWlanIP(serial: usb.serial)
             guard !ip.isEmpty else {
-                // 读不到 Wi-Fi IP 很常见（手机没连 Wi-Fi）：只进隐式日志，不刷界面。
-                self.debugLog("[USB检测] \(usb.serial) 读不到 wlan0 地址，跳过")
                 self.main {
                     self.busy = false
-                    self.hint = "手机未连 Wi-Fi，当前走 USB 有线投屏"
+                    self.fallbackToUSB(reason: "手机没连 Wi-Fi（拿不到 wlan0 地址）")
                 }
                 return
             }
@@ -2706,10 +2704,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                let mine = LocalNetwork.subnetPrefix(of: my),
                let theirs = LocalNetwork.subnetPrefix(of: ip),
                mine != theirs {
-                self.debugLog("[USB检测] \(usb.serial) 的 \(ip) 与本机 \(my) 不同网段，跳过")
                 self.main {
                     self.busy = false
-                    self.hint = "手机与电脑不在同一网段，无线投屏不可用"
+                    self.fallbackToUSB(reason: "手机 \(ip) 与 Mac \(my) 不在同一网段")
                 }
                 return
             }
@@ -2728,13 +2725,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
             self.append("📝 已记录 \(ip)（\(shown)）")
-            // ⛔ **不再切无线**（2026-12-15 用户定）：插线后只探测 IP 并记录，
-            //    不再发 `adb tcpip` + `adb connect`。要投无线由用户自己在设备栏点。
-            self.main {
-                self.busy = false
-                self.hint = "已探测到 IP \(ip)，可拔线后在设备栏选无线投屏"
-                self.refresh()
-            }
+            self.enableTCPIP(usbSerial: usb.serial, ip: ip, sn: meta.sn)
         }
     }
 
@@ -2985,10 +2976,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             st.probed = true
             st.lastIP = ip
             presence[key] = st
-            // ⛔ **只探测记录，不切无线**（2026-12-15 用户定）：
-            //    不再发 `adb tcpip` / `adb connect`，也不标无线在线、不固化地址映射。
-            //    IP 记进总参数（lastIP），要投无线由用户自己在设备栏点。
-            debugLog("[USB检测] \(d.serial) 探测到 WiFi \(ip)（只记录，不切无线）")
+            debugLog("[USB检测] \(d.serial) 有可用 WiFi \(ip)，开始 tcpip+connect")
+            main { self.append("📶 检测到 \(self.displayName(for: d)) 已连接 WiFi(\(ip))，切换到无线…") }
+            _ = Shell.run(adbBin, ["-s", d.serial, "tcpip", "\(port)"], timeout: Timeout.adbConnect)
+            Thread.sleep(forTimeInterval: 1.2)
+            let addr = "\(ip):\(port)"
+            let ok = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbConnect)
+            debugLog("[USB检测] connect \(addr) → \(ok.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            // ⚠️ 2026-12-14 修：映射必须**当场**固化（不等主线程）——
+            //    下一轮轮询马上会看到这条无线地址，映射晚一步，
+            //    就会用「地址」当身份新建一条空记录：名字退化成型号代号（ABR-AL00）、
+            //    设备栏多出一行、位置也跟着变。
+            //    SN 是这台 USB 设备自己的序列号（key / st.serial），不是由 IP 反查。
+            let sn = !st.serial.isEmpty ? st.serial : key
+            pinAlias(sn: sn, addr: addr)
+            main { self.markWifiOnline(sn: sn, addr: addr) }
+            main { self.refresh() }
+            return
         }
     }
 
@@ -3094,6 +3098,33 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             .output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func enableTCPIP(usbSerial: String, ip: String, sn: String) {
+        let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: Timeout.adbConnect)
+        append("adb tcpip 5555 → \(t.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        var opened = false
+        for _ in 0..<25 {
+            if LocalNetwork.portOpen(ip, 5555, timeoutMS: 800) { opened = true; break }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        append(opened ? "端口 5555 已就绪" : "端口 5555 等待超时，仍尝试连接")
+        let ok = tryAdbConnect("\(ip):5555")
+        if !ok { fallbackToUSB(reason: "无线连接 \(ip) 失败") }
+        // 映射当场固化（不等主线程），否则下一轮轮询会先用地址当身份建一条空记录
+        pinAlias(sn: sn.isEmpty ? usbSerial : sn, addr: "\(ip):5555")
+        main {
+            if ok {
+                self.wiredFallback = false
+                self.wiredReason = ""
+                self.hint = "已切到无线 \(ip)，可以拔线了"
+                // 无线连上了：把这台标成「有无线 + 在线」，并合并掉可能已经裂出来的地址记录。
+                // （2026-12-14 修：切无线时手机上调试服务会重启一次，轮询可能抢先建了地址记录）
+                self.markWifiOnline(sn: sn.isEmpty ? usbSerial : sn, addr: "\(ip):5555")
+            }
+            self.busy = false
+            self.refresh()
+        }
+    }
+
     /// 无线链路连上后：把总参数里这台设备标成「有无线 + 在线」，
     /// 并把同一地址的重复记录（地址 key）合并进序列号那条再删掉。
     ///
@@ -3132,6 +3163,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         let list = Self.adbDevices(adbBin)
         return list.contains { $0.serial == addr && $0.online }
+    }
+
+    /// connect + 必要时重启 adb server 再试一次
+    /// 无线走不通时改走 USB 有线投屏（同一个启动按钮，不额外加操作）
+    private func fallbackToUSB(reason: String) {
+        wiredFallback = true
+        wiredReason = reason
+        append("🔌 有线兜底：\(reason)")
+        hint = "\(reason) → 投屏将走 USB 有线"
     }
 
     /// 选中某台探测到的设备作为当前设备
