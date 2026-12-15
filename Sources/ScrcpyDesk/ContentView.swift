@@ -689,18 +689,18 @@ struct ContentView: View {
     ///   ④ 显示器
     ///
     /// ⚠️ 第 ②③④ 行统一加粗 600（用户看了真 app 截图后定的节奏）。
-    /// ⚠️ 颜色分两组对换（2026-12-15 用户定）：第一行 = 较淡的白（0.88），
-    ///    第二~四行 = 最白（Color.white）。改这两组时别混。
+    /// ⚠️ 颜色分两组（2026-12-15 用户定）：第一行 = 0.95（最白），
+    ///    第二~四行 = 0.88（较淡）。改这两组时别混。
     private var statusCard: some View {
         GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
             VStack(alignment: .leading, spacing: 8) {
                 // ① 标题行：无圆点，纯「系统信息」四个字 + 重新探测按钮
                 HStack(spacing: 6) {
-                    // ⚠️ 颜色（2026-12-15 用户定）：第一行与第二~四行是**两组**，
-                    //    两组的「白的程度」对换 —— 第一行用较淡的白，第二~四行用最白。
+                    // ⚠️ 颜色（2026-12-15 用户定）：第一行与第二~四行是**两组** ——
+                    //    第一组最白（0.95），第二组较淡（0.88）。改这两组时别混。
                     Text("系统信息")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(Color.white.opacity(0.95))
                     Spacer()
                     Button {
                         model.redetectAll()
@@ -728,10 +728,10 @@ struct ContentView: View {
                     .disabled(model.busy || model.scanRunning)
                 }
 
-                // ② 系统版本
+                // ② 系统版本（第二组：0.88）
                 Text(SystemInfo.osVersion)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -741,15 +741,15 @@ struct ContentView: View {
                     StatusDot(color: adbDotColor)
                     Text(model.adbServerState.label)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(Color.white.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
 
-                // ④ 显示器
+                // ④ 显示器（第二组：0.88）
                 Text(SystemInfo.display)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
