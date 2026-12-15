@@ -686,7 +686,7 @@ struct ContentView: View {
     ///   ① 「系统信息」+「重新探测」按钮（无圆点）
     ///   ② 系统版本
     ///   ③ 圆点 + adb server 状态（绿 / 橙黄 / 红）
-    ///   ④ 当前已连接设备数量（2026-12-15 用户定：原「显示器」已删）
+    ///   ④ 当前在线设备数量（2026-12-15 用户定：原「显示器」已删）
     ///
     /// ⚠️ 第 ②③④ 行统一加粗 600（用户看了真 app 截图后定的节奏）。
     /// ⚠️ 颜色分两组（2026-12-15 用户定）：第一行 = 0.95（最白），
@@ -746,9 +746,10 @@ struct ContentView: View {
                         .truncationMode(.tail)
                 }
 
-                // ④ 当前已连接设备数量（第二组：0.88）
-                // 2026-12-15 用户定：这一行原是「显示器分辨率」，改成设备数量。
-                Text("当前已连接设备数量：\(model.connectedDeviceCount)")
+                // ④ 当前在线设备数量（第二组：0.88）
+                // 2026-12-15 用户定：这一行原是「显示器分辨率」，改成在线设备数量。
+                // 以上屏为准：设备栏画出了 USB / WiFi 图标才算，离线行不算。
+                Text("当前在线设备数量：\(model.onlineDeviceCount)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)

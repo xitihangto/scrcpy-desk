@@ -2409,16 +2409,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return nil
     }
 
-    /// 当前已连接设备数量（1 号卡第四行，2026-12-15 用户定）。
-    /// 按**合并后的设备行**数 —— 双在线（USB+WiFi 同一台机器）算 1 台，
-    /// 与 Win 的 `pickableCount()` 同口径。只认真正在线的链路，握手中 / 离线行不算。
-    var connectedDeviceCount: Int {
+    /// 当前在线设备数量（1 号卡第四行，2026-12-15 用户定）。
+    /// **以上屏为准**：设备栏这一行画出了 USB 或 WiFi 图标就算在线
+    /// （握手中也按在线显示，与设备栏「握手中不闪离线」一致）；**离线行没有图标，不算**。
+    /// 按**合并后的设备行**数 —— 双在线（USB+WiFi 同一台机器）算 1 台。
+    var onlineDeviceCount: Int {
         var n = 0
-        for row in mergedDevices {
-            let usbOnline = row.usb?.online ?? false
-            let wifiOnline = row.wireless?.online ?? false
-            if usbOnline || wifiOnline { n += 1 }
-        }
+        for row in mergedDevices where row.usb != nil || row.wireless != nil { n += 1 }
         return n
     }
 
