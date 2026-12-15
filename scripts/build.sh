@@ -82,6 +82,12 @@ cp "$VENDOR/scrcpy" "$VENDOR/adb" "$VENDOR/scrcpy-server" "$RES/bin/"
 [ -f "$VENDOR/icon.png" ] && cp "$VENDOR/icon.png" "$RES/bin/" || true
 chmod 755 "$RES/bin/scrcpy" "$RES/bin/adb" "$RES/bin/scrcpy-server"
 
+# scrcpy 5.0.1 的 SCRCPY_ICON_DIR（目录）：约定放 scrcpy.png（程序图标）+ disconnected.png（断线图标）
+# ⚠️ 3.3.3 的 SCRCPY_ICON_PATH（单文件）在 5.0.1 已改名，不改就静默失效、图标退回默认安卓机器人
+mkdir -p "$RES/icons"
+[ -f "$VENDOR/icon.png" ] && cp "$VENDOR/icon.png" "$RES/icons/scrcpy.png" || true
+[ -f "$VENDOR/disconnected.png" ] && cp "$VENDOR/disconnected.png" "$RES/icons/" || true
+
 echo "== 签名（ad-hoc）"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "（签名失败，仍可直接运行）"
 

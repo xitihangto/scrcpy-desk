@@ -200,15 +200,30 @@ final class AppModel: ObservableObject {
             || line.contains("Failed to initialize video/")
     }
 
+    /// 编码档的展示名（2026-12-16：随 scrcpy 5.0.1 增加 VP8 / VP9 两档）。
+    ///
+    /// scrcpy 5.0.1 的 `--video-codec` 支持 h264 / h265 / av1 / vp8 / vp9。
+    /// 本 app 只给 h264 / h265 / vp8 / vp9 四档 —— v4.1 官方说明「有些设备不支持
+    /// H.264 / H.265 / AV1，但支持 VP8 或 VP9」，加这两档正是为了救那批设备（尤其老电视/盒子）。
+    static func codecLabel(_ raw: String) -> String {
+        switch raw {
+        case "h265": return "H.265"
+        case "vp8":  return "VP8"
+        case "vp9":  return "VP9"
+        default:     return "H.264"
+        }
+    }
+
     /// 当前编码的展示名
     private func currentCodecName() -> String {
-        prefs.codec == "h265" ? "H.265" : "H.264"
+        Self.codecLabel(prefs.codec)
     }
 
     /// 编码降级倒计时：每秒新增一行（和 Windows 版一致，逐行刷出来更醒目），
-    /// 结束后自动用 H.264 重投
-    private func startCodecFallbackCountdown(seconds: Int) {
-        append("⚠️ 这台设备不支持 H.265 编码")
+    /// 结束后自动用 H.264 重投。
+    /// ⚠️ failedCodec 必须是**降级前**那一档 —— 调用方已经先把 prefs.codec 改成 h264 了。
+    private func startCodecFallbackCountdown(seconds: Int, failedCodec: String) {
+        append("⚠️ 这台设备不支持 \(Self.codecLabel(failedCodec)) 编码")
 
         func tick(_ remain: Int) {
             guard remain > 0 else {
@@ -4423,6 +4438,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         args += ["-b", prefs.bitrate]
         if prefs.fps != "0" { args += ["--max-fps", prefs.fps] }
         if prefs.codec != "h264" { args += ["--video-codec", prefs.codec] }
+        // 编码降级重试时附带（scrcpy v4.1 新增）：忽略设备上报的编码器约束。
+        // 有些设备上报的约束不准，会让投屏「首次就失败」—— 降级重试时多这一层兜底。
+        // ⛔ 只在降级重试时加，不影响正常投屏路径。
+        if codecFallbackTried { args += ["--ignore-video-encoder-constraints"] }
         if prefs.noAudio { args += ["--no-audio"] }
         if prefs.fullscreen { args += ["-f"] }
         if prefs.stayAwake { args += ["--stay-awake"] }
@@ -4436,7 +4455,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if prefs.maxSize == "0" { paramParts.append("📐 原生分辨率") }
         else { paramParts.append("📐 \(prefs.maxSize)") }
         paramParts.append("📊 \(prefs.bitrate)")
-        paramParts.append(prefs.codec == "h265" ? "🎞 H.265" : "🎞 H.264")
+        paramParts.append("🎞 " + Self.codecLabel(prefs.codec))
         paramParts.append(prefs.fps == "0" ? "⚡ 不限帧率" : "⚡ \(prefs.fps)FPS")
         if prefs.noAudio { paramParts.append("🔇 静音") }
         if prefs.fullscreen { paramParts.append("🖥 全屏") }
@@ -4620,13 +4639,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         // 编码器创建失败：不是掉线，自动降级到 H.264 重试一次
         if unexpected, !wasStopped, lastErrorWasCodec, !codecFallbackTried {
+            let failedCodec = prefs.codec      // 记下失败的那一档 —— 下面文案要用
             codecFallbackTried = true
             lastErrorWasCodec = false
             prefs.codec = "h264"
             savePrefs()
-            debugLog("[编码] 检测到编码器不支持，5 秒后自动用 H.264 重试")
+            debugLog("[编码] 检测到编码器不支持（\(Self.codecLabel(failedCodec))），5 秒后自动用 H.264 重试")
             // 设备被强制断连后 adb 需要时间恢复，留 5 秒倒计时再重试
-            startCodecFallbackCountdown(seconds: 5)
+            startCodecFallbackCountdown(seconds: 5, failedCodec: failedCodec)
             return
         }
         codecFallbackTried = false

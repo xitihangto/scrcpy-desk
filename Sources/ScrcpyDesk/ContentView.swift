@@ -962,7 +962,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     metricPill(sizeLabels[max(0, sizeValues.firstIndex(of: model.prefs.maxSize) ?? 0)])
                     metricPill(model.prefs.bitrate)
-                    metricPill(model.prefs.codec == "h265" ? "H.265" : "H.264")
+                    metricPill(AppModel.codecLabel(model.prefs.codec))
                     metricPill(model.prefs.fps == "0" ? "不限帧率" : "\(model.prefs.fps)FPS")
                 }
                 Text("在右侧「画质与参数」里调整")
@@ -1509,7 +1509,9 @@ struct ContentView: View {
                     .frame(width: 20)
                 Text("编码").font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
-                                       SegItem(id: "h265", label: "H.265")],
+                                       SegItem(id: "h265", label: "H.265"),
+                                       SegItem(id: "vp8", label: "VP8"),
+                                       SegItem(id: "vp9", label: "VP9")],
                                selection: $model.prefs.codec)
                     .frame(minWidth: 116, maxWidth: .infinity)      // 跟着窗口宽度自适应
                 Text("帧率")

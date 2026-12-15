@@ -16,10 +16,14 @@ enum Tools {
     static var scrcpy: String { binDir.appendingPathComponent("scrcpy").path }
     static var server: String { binDir.appendingPathComponent("scrcpy-server").path }
 
-    /// 投屏窗口图标：scrcpy 支持 SCRCPY_ICON_PATH（PNG），指过去就顶掉默认的安卓机器人
-    static var icon: String? {
+    /// 投屏窗口图标目录（scrcpy 5.0.1 起改名，2026-12-16）。
+    ///
+    /// ⚠️ 3.3.3 用的是 `SCRCPY_ICON_PATH`（单个 PNG 文件）；**5.0.1 改成 `SCRCPY_ICON_DIR`（目录）**，
+    /// 目录里按约定放 `scrcpy.png`（程序图标）+ `disconnected.png`（断线时显示的图标）。
+    /// 不改这个变量名的话，图标会**静默失效**、退回 scrcpy 自带的安卓机器人。
+    static var iconDir: String? {
         let res = (Bundle.main.resourceURL ?? URL(fileURLWithPath: "."))
-            .appendingPathComponent("icon.png")
+            .appendingPathComponent("icons", isDirectory: true)
         return FileManager.default.fileExists(atPath: res.path) ? res.path : nil
     }
 
@@ -29,7 +33,7 @@ enum Tools {
         e["ADB"] = adb
         e["SCRCPY_SERVER_PATH"] = server
         e["PATH"] = binDir.path + ":" + (e["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
-        if let icon { e["SCRCPY_ICON_PATH"] = icon }
+        if let iconDir { e["SCRCPY_ICON_DIR"] = iconDir }
         return e
     }
 
