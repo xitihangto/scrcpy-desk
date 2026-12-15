@@ -2409,6 +2409,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return nil
     }
 
+    /// 当前已连接设备数量（1 号卡第四行，2026-12-15 用户定）。
+    /// 按**合并后的设备行**数 —— 双在线（USB+WiFi 同一台机器）算 1 台，
+    /// 与 Win 的 `pickableCount()` 同口径。只认真正在线的链路，握手中 / 离线行不算。
+    var connectedDeviceCount: Int {
+        var n = 0
+        for row in mergedDevices {
+            let usbOnline = row.usb?.online ?? false
+            let wifiOnline = row.wireless?.online ?? false
+            if usbOnline || wifiOnline { n += 1 }
+        }
+        return n
+    }
+
     /// UI 专用：这一行（合并后的设备）是否处于"已选定"状态。
     /// 与 win 版一致 —— USB/WiFi 任一链路命中 presence.isPicked 就算选中，
     /// 不依赖 activeSerial 返回的是哪条链路（那是投屏目标，规则不同）。

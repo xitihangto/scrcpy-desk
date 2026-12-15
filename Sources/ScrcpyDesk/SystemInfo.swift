@@ -1,10 +1,12 @@
 import Foundation
-import AppKit
 
-/// 1 号卡「系统信息」要显示的两项静态信息（2026-12-15 用户定）。
+/// 1 号卡「系统信息」要显示的静态信息（2026-12-15 用户定）。
 ///
 /// ⚠️ **全程只读本机、零开销、不起任何外部进程** —— 用户明确否掉了「起外部命令查系统」这条路
 /// （太吃性能、不是完全安全），所以这里只用系统自带的接口。
+///
+/// ⛔ 2026-12-15 用户定：第四行已从「显示器分辨率」改成「当前已连接设备数量」，
+/// 分辨率 / 刷新率相关代码**整块删除**（含 AppKit、CoreGraphics 依赖），不留残留。
 enum SystemInfo {
 
     /// 系统版本，例如 `macOS 27 Golden Gate 27.2.1`。
@@ -27,28 +29,6 @@ enum SystemInfo {
             return "\(name) \(major) \(code) \(version)"
         }
         return "\(name) \(version)"
-    }()
-
-    /// 主显示器，例如 `显示器 2560×1440 @ 120Hz`。
-    ///
-    /// 用**物理像素**（frame × backingScaleFactor），不是逻辑点 —— 投屏时关心的是真实分辨率。
-    /// 刷新率读不到就不显示后半段。
-    static let display: String = {
-        guard let s = NSScreen.main else { return "显示器 读取失败" }
-        let scale = s.backingScaleFactor
-        let w = Int((s.frame.width * scale).rounded())
-        let h = Int((s.frame.height * scale).rounded())
-        // ⚠️ AppKit 没有 NSDeviceDescriptionKey.refreshRate 这个常量（编译会报错）。
-        // 刷新率走 CoreGraphics：先拿屏幕对应的显示器 ID，再问当前显示模式。
-        var hz: Double = 0
-        if let num = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-           let mode = CGDisplayCopyDisplayMode(CGDirectDisplayID(num.uint32Value)) {
-            hz = mode.refreshRate
-        }
-        if hz > 1 {
-            return "显示器 \(w)×\(h) @ \(Int(hz.rounded()))Hz"
-        }
-        return "显示器 \(w)×\(h)"
     }()
 
     /// macOS 主版本号 → 代号。
