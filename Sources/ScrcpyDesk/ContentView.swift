@@ -751,7 +751,8 @@ struct ContentView: View {
                 // 判据：识别阶段（初始化 / 重新探测等同对待）显示扫描的 N；
                 //       上屏阶段以上屏为准（设备栏画出了 USB / WiFi 图标才算，离线行不算）。
                 // 文案「共 x 台」是为了让这一行不短于第二行（纯美观，计数口径不变）。
-                Text("当前已探测在线设备数量：共\(model.statusDeviceCount)台")
+                // 定版（2026-12-15）：数字两边各留一个半角空格 —— 「共 1 台」。
+                Text("当前已探测在线设备数量：共 \(model.statusDeviceCount) 台")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)
