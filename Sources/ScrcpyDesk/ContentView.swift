@@ -748,9 +748,10 @@ struct ContentView: View {
 
                 // ④ 当前在线设备数量（第二组：0.88）
                 // 2026-12-15 用户定：这一行原是「显示器分辨率」，改成在线设备数量。
-                // 以上屏为准：设备栏画出了 USB / WiFi 图标才算，离线行不算。
+                // 判据：识别阶段（初始化 / 重新探测等同对待）显示扫描的 N；
+                //       上屏阶段以上屏为准（设备栏画出了 USB / WiFi 图标才算，离线行不算）。
                 // 文案「共 x 台」是为了让这一行不短于第二行（纯美观，计数口径不变）。
-                Text("当前已探测在线设备数量：共\(model.onlineDeviceCount)台")
+                Text("当前已探测在线设备数量：共\(model.statusDeviceCount)台")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)

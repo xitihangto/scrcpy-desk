@@ -2409,7 +2409,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return nil
     }
 
-    /// 当前在线设备数量（1 号卡第四行，2026-12-15 用户定）。
+    /// 当前在线设备数量（上屏口径，1 号卡第四行的底数）。
     /// **以上屏为准**：设备栏这一行画出了 USB 或 WiFi 图标就算在线
     /// （握手中也按在线显示，与设备栏「握手中不闪离线」一致）；**离线行没有图标，不算**。
     /// 按**合并后的设备行**数 —— 双在线（USB+WiFi 同一台机器）算 1 台。
@@ -2417,6 +2417,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var n = 0
         for row in mergedDevices where row.usb != nil || row.wireless != nil { n += 1 }
         return n
+    }
+
+    /// 1 号卡第四行真正显示的数字（2026-12-15 用户定）：
+    ///   · **识别阶段**（初始化与重新探测**等同对待**）→ 显示扫描的 N；
+    ///   · **上屏阶段** → 用上屏口径的在线设备数量。
+    ///
+    /// N 取 `scanShownCount`（界面上真正显示的那个计数）而不是 `scanDeviceCount`（真实值）——
+    /// 这样它和扫描文案「正在扫描，发现 N 台设备」在屏幕上永远一致，不会一个跳一个不跳。
+    var statusDeviceCount: Int {
+        if warmingUp || scanRunning || redetecting || progressFilling || identifying {
+            return scanShownCount
+        }
+        return onlineDeviceCount
     }
 
     /// UI 专用：这一行（合并后的设备）是否处于"已选定"状态。
