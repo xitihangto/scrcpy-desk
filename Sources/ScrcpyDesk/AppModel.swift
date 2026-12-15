@@ -97,7 +97,7 @@ enum LinkSupport {
         case .none: return ""
         case .usbOnly: return "USB"
         case .wifiOnly: return "WIFI"
-        case .both: return "USB/WIFI"
+        case .both: return "USB / WIFI"
         }
     }
 }
