@@ -1508,10 +1508,10 @@ struct ContentView: View {
                     .foregroundStyle(Theme.accent)
                     .frame(width: 20)
                 Text("编码").font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
+                // 界面只给两档（2026-12-16 用户定：选择过多不是好事，VP 系列兼容性也不好）。
+                // VP8 纯后台兜底 —— 只有连 H.264 都不支持的设备才会走到，见 AppModel.appCodecs。
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
-                                       SegItem(id: "h265", label: "H.265"),
-                                       SegItem(id: "vp8", label: "VP8"),
-                                       SegItem(id: "vp9", label: "VP9")],
+                                       SegItem(id: "h265", label: "H.265")],
                                selection: $model.prefs.codec)
                     .frame(minWidth: 116, maxWidth: .infinity)      // 跟着窗口宽度自适应
                 Text("帧率")

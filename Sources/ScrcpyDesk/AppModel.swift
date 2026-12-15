@@ -188,10 +188,31 @@ private enum Timeout {
 final class AppModel: ObservableObject {
     // 设备与记录
     @Published var devices: [Device] = []
-    /// 本次投屏是否已因「设备不支持该编码」自动降级过（防止反复重试）
-    private var codecFallbackTried = false
+    /// 本轮投屏（从点「启动投屏」起，含自动换编码重试）里**已经失败过**的编码档。
+    /// 换档时排除它们 —— 设备可能「清单里列了但实际不可用」，不排除就会无限重试同一个。
+    private var failedCodecs: Set<String> = []
+    /// 本轮失败时 scrcpy 打出的「List of video encoders」解析结果（空 = 没解析到 → 退回固定优先级）。
+    private var listedCodecs: Set<String> = []
+    /// 兜底链给的**一次性**编码覆盖（不落盘）。nil = 按用户偏好 prefs.codec 投。
+    /// ⛔ prefs.codec 永远只有 h264 / h265（界面只给两档），兜底链一律走这里，绝不写回偏好。
+    private var codecOverride: String?
     /// 最近一条错误是否来自编码器创建失败（用来区分「不支持编码」和「真掉线」）
     private var lastErrorWasCodec = false
+    /// 本轮实际用的编码档 / 设备 SN / 起始时间 —— 收尾时判断「是否真的投成功了」
+    private var runCodec = ""
+    private var runSN = ""
+    private var runStartedAt = Date()
+    /// 本轮是否走了「该设备仅支持 VP8」的落盘记录（走了就不再往下降）
+    private var runFromRecord = false
+    /// 每次 startScrcpy 自增：延迟 1 秒的「✅ 投屏已启动」靠它确认自己还属于当前这一轮
+    private var runToken = 0
+    /// 落盘记录：**只支持 VP8 的设备**（SN 集合）。下次投屏直接用 VP8，不用再白等一次失败。
+    private var vp8OnlyDevices: Set<String> = []
+
+    /// 本 app 提供给 scrcpy 的编码档，按**换档优先级**排列：h265 > h264 > vp8。
+    /// ⚠️ 界面只给 H.264 / H.265 两档（用户定：选择过多不是好事）；VP8 纯后台兜底，
+    ///    AV1 / VP9 彻底不做。
+    static let appCodecs = ["h265", "h264", "vp8"]
 
     /// 这条输出是不是"编码器创建失败"（设备不支持该编码）。
     /// 只认 scrcpy 明确说的这两类，避免把真断线误判成编码问题。
@@ -200,41 +221,26 @@ final class AppModel: ObservableObject {
             || line.contains("Failed to initialize video/")
     }
 
-    /// 编码档的展示名（2026-12-16：随 scrcpy 5.0.1 增加 VP8 / VP9 两档）。
-    ///
-    /// scrcpy 5.0.1 的 `--video-codec` 支持 h264 / h265 / av1 / vp8 / vp9。
-    /// 本 app 只给 h264 / h265 / vp8 / vp9 四档 —— v4.1 官方说明「有些设备不支持
-    /// H.264 / H.265 / AV1，但支持 VP8 或 VP9」，加这两档正是为了救那批设备（尤其老电视/盒子）。
+    /// 编码档的展示名。界面上只会出现 H.264 / H.265，VP8 只在日志里出现。
     static func codecLabel(_ raw: String) -> String {
         switch raw {
         case "h265": return "H.265"
         case "vp8":  return "VP8"
-        case "vp9":  return "VP9"
         default:     return "H.264"
         }
     }
 
-    /// 当前编码的展示名
-    private func currentCodecName() -> String {
-        Self.codecLabel(prefs.codec)
-    }
-
-    /// 编码降级倒计时：每秒新增一行（和 Windows 版一致，逐行刷出来更醒目），
-    /// 结束后自动用 H.264 重投。
-    /// ⚠️ failedCodec 必须是**降级前**那一档 —— 调用方已经先把 prefs.codec 改成 h264 了。
-    private func startCodecFallbackCountdown(seconds: Int, failedCodec: String) {
-        append("⚠️ 这台设备不支持 \(Self.codecLabel(failedCodec)) 编码")
-
-        func tick(_ remain: Int) {
-            guard remain > 0 else {
-                append("▶️ 正在用 H.264 重试…")
-                startScrcpy()
-                return
-            }
-            append("⏳ \(remain) 秒后自动用 H.264 重试…")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { tick(remain - 1) }
+    /// 换编码重试：**只打一行**，3 秒后自动重投。
+    /// （原版每秒刷一行 + 等 5 秒，2026-12-16 用户定：太啰嗦，改成一行、3 秒。）
+    private func retryWithCodec(failed: String, next: String, seconds: Int) {
+        append("⚠️ 这台设备不支持 \(Self.codecLabel(failed)) 编码，\(seconds) 秒后改用 \(Self.codecLabel(next)) 重试")
+        codecOverride = next
+        let token = runToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds)) { [weak self] in
+            // 期间用户又点了一次投屏 / 已经在投了 → 这次重试作废
+            guard let self, self.runToken == token, !self.running else { return }
+            self.startScrcpy(isRetry: true)
         }
-        tick(seconds)
     }
     @Published var record: DeviceRecord?
     @Published var log: [String] = []
@@ -600,6 +606,7 @@ final class AppModel: ObservableObject {
         loadPrefs()
         loadRecord()
         loadZombiePrefixes()
+        loadVP8OnlyDevices()
         appendNow("Scrcpy Desk 启动")
         if demo {
             applyDemo()
@@ -3342,6 +3349,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         try? FileManager.default.removeItem(at: Paths.settingsFile)
         try? FileManager.default.removeItem(at: logURL)
         Paths.nukeSupportDir()
+        // 「仅支持 VP8」的落盘记录随重置一起清（文件已随目录删除，这里清内存里的那份）
+        vp8OnlyDevices.removeAll()
+        failedCodecs.removeAll()
+        codecOverride = nil
         // 窗口位置 / 大小**不**归零（2026-12-12 用户要求，与 Windows 端一致）：
         // - 不删 Saved Application State：窗口位置记忆就在那里，删了下次启动会跑回默认位置；
         // - 不清 UserDefaults：里面只有 didSetInitialWindow，清掉后下次启动会重新 center()，
@@ -4406,7 +4417,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     // MARK: 启动投屏
 
-    func startScrcpy() {
+    func startScrcpy(isRetry: Bool = false) {
         guard !blockedByHealing() else { return }
 
         if demo { append("🧪 DEMO：投屏不执行（模拟设备）"); return }
@@ -4430,6 +4441,32 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var args: [String] = []
         args += ["-s", t.serial]
 
+        // —— 本轮编码档怎么定（2026-12-16 用户定）——
+        // ① 该设备落盘过「仅支持 VP8」→ 直接 VP8，不再白等一次失败；
+        // ② 兜底链给过一次性覆盖 → 用它；
+        // ③ 否则按用户偏好（界面只有 H.264 / H.265 两档）。
+        let sn = deviceKey(t)
+        runSN = sn
+        if !isRetry {
+            // 新的投屏链：失败记录与覆盖全部归零
+            failedCodecs.removeAll()
+            codecOverride = nil
+        }
+        listedCodecs.removeAll()
+        lastErrorWasCodec = false
+        runFromRecord = false
+        runToken += 1
+        runStartedAt = Date()
+        var codec = prefs.codec
+        if !sn.isEmpty, vp8OnlyDevices.contains(sn) {
+            codec = "vp8"
+            runFromRecord = true
+            append("该设备仅支持VP8编码，已自动切换，可能造成CPU占用较高")
+        } else if let ov = codecOverride {
+            codec = ov
+        }
+        runCodec = codec
+
         // 窗口标题用设备市场名（HUAWEI P50），scrcpy 默认给的是型号代号（ABR-AL00）
         let title = nameFor(serial: deviceKey(t), fallback: displayName(for: t))
         if !title.isEmpty { args += ["--window-title", title] }
@@ -4437,11 +4474,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if prefs.maxSize != "0" { args += ["-m", prefs.maxSize] }
         args += ["-b", prefs.bitrate]
         if prefs.fps != "0" { args += ["--max-fps", prefs.fps] }
-        if prefs.codec != "h264" { args += ["--video-codec", prefs.codec] }
+        if runCodec != "h264" { args += ["--video-codec", runCodec] }
         // 编码降级重试时附带（scrcpy v4.1 新增）：忽略设备上报的编码器约束。
         // 有些设备上报的约束不准，会让投屏「首次就失败」—— 降级重试时多这一层兜底。
         // ⛔ 只在降级重试时加，不影响正常投屏路径。
-        if codecFallbackTried { args += ["--ignore-video-encoder-constraints"] }
+        if !failedCodecs.isEmpty { args += ["--ignore-video-encoder-constraints"] }
         if prefs.noAudio { args += ["--no-audio"] }
         if prefs.fullscreen { args += ["-f"] }
         // 2026-12-16 用户定：后台参数从 `--stay-awake` 换成 `--keep-active`（scrcpy v4.0 新增），
@@ -4459,7 +4496,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if prefs.maxSize == "0" { paramParts.append("📐 原生分辨率") }
         else { paramParts.append("📐 \(prefs.maxSize)") }
         paramParts.append("📊 \(prefs.bitrate)")
-        paramParts.append("🎞 " + Self.codecLabel(prefs.codec))
+        paramParts.append("🎞 " + Self.codecLabel(runCodec))
         paramParts.append(prefs.fps == "0" ? "⚡ 不限帧率" : "⚡ \(prefs.fps)FPS")
         if prefs.noAudio { paramParts.append("🔇 静音") }
         if prefs.fullscreen { paramParts.append("🖥 全屏") }
@@ -4483,10 +4520,32 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if Self.isCodecFailure(line) {
                 DispatchQueue.main.async { self.lastErrorWasCodec = true }
             }
+            // scrcpy 失败时会打「List of video encoders」，逐行形如：
+            //     --video-codec=h264 --video-encoder=OMX.hisi.video.encoder.avc
+            // 解析出设备**自报**支持哪些编码，换档时直接照着挑，不用瞎试。
+            // ⚠️ 实测这批行和错误行同一秒就到（实时），不是退出时才 flush。
+            if let r = line.range(of: "--video-codec=") {
+                let name = String(line[r.upperBound...].prefix(while: { !$0.isWhitespace }))
+                if !name.isEmpty {
+                    DispatchQueue.main.async { self.listedCodecs.insert(name) }
+                }
+            }
             // scrcpy 原文一律只进技术日志，绝不上界面（2026-12-14 用户定）
             self.debugLog("[scrcpy] \(line)")
             if let friendly = Self.friendlyScrcpyLine(line, preferredName: pn) {
-                DispatchQueue.main.async { self.append(friendly) }
+                if line.range(of: "[server] INFO: Device: ") != nil {
+                    // ⏳ 「✅ 投屏已启动」延后 1 秒再打（2026-12-16 用户定）：
+                    // 实测编码器错误就在 Device 行后几百毫秒到，立刻打勾会先报「启动成功」
+                    // 再报「不支持」，误导用户。真投成功才出这一行，失败则永远不出。
+                    let token = self.runToken
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        guard let self, self.runToken == token, self.running,
+                              !self.lastErrorWasCodec else { return }
+                        self.append(friendly)
+                    }
+                } else {
+                    DispatchQueue.main.async { self.append(friendly) }
+                }
             }
         }
         proc.onExit = { [weak self] code in
@@ -4530,7 +4589,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
         }
         // 其余一律不显示：
-        // - 编码器不支持 → 统一由 startCodecFallbackCountdown 说明
+        // - 编码器不支持 → 统一由 retryWithCodec / finishRun 说明
         // - 画面尺寸 / 解码器连带报错 / 任何 ERROR → 对用户没有意义，全部丢弃
         return nil
     }
@@ -4641,20 +4700,41 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let wasStopped = stopRequested
         stopRequested = false
 
-        // 编码器创建失败：不是掉线，自动降级到 H.264 重试一次
-        if unexpected, !wasStopped, lastErrorWasCodec, !codecFallbackTried {
-            let failedCodec = prefs.codec      // 记下失败的那一档 —— 下面文案要用
-            codecFallbackTried = true
-            lastErrorWasCodec = false
-            prefs.codec = "h264"
-            savePrefs()
-            debugLog("[编码] 检测到编码器不支持（\(Self.codecLabel(failedCodec))），5 秒后自动用 H.264 重试")
-            // 设备被强制断连后 adb 需要时间恢复，留 5 秒倒计时再重试
-            startCodecFallbackCountdown(seconds: 5, failedCodec: failedCodec)
+        let codecFailed = lastErrorWasCodec
+        lastErrorWasCodec = false
+
+        // ① 编码器创建失败：不是掉线，换一档重试（2026-12-16 用户定的新逻辑）
+        if unexpected, !wasStopped, codecFailed {
+            failedCodecs.insert(runCodec)
+            // 走了落盘记录的设备只认 VP8，不再往下降（保留记录，等用户重置 App）
+            let candidates: [String] = runFromRecord ? [] : Self.appCodecs.filter { c in
+                !failedCodecs.contains(c) && (listedCodecs.isEmpty || listedCodecs.contains(c))
+            }
+            if let next = candidates.first {
+                debugLog("[编码] \(Self.codecLabel(runCodec)) 不被支持 → 3 秒后改用 \(Self.codecLabel(next))"
+                         + "（已失败=\(failedCodecs.sorted()) 清单=\(listedCodecs.sorted())）")
+                retryWithCodec(failed: runCodec, next: next, seconds: 3)
+                return
+            }
+            debugLog("[编码] 已试完 \(failedCodecs.sorted()) 仍失败，清单=\(listedCodecs.sorted()) → 无法投屏")
+            append("⚠️ 这台设备不支持 H.264 / H.265 / VP8 编码，无法投屏")
+            failedCodecs.removeAll()
+            codecOverride = nil
+            updateHint()
             return
         }
-        codecFallbackTried = false
-        lastErrorWasCodec = false
+
+        // ② 真的投成功过（跑满 3 秒且全程无编码器错误）→ 兜底链最终落在 VP8 才落盘。
+        //    ⛔ H.265→H.264 的常态兜底**不记**；全不支持也不记（记了也没用）。
+        if !codecFailed, Date().timeIntervalSince(runStartedAt) >= 3,
+           runCodec == "vp8", !runSN.isEmpty, !vp8OnlyDevices.contains(runSN) {
+            vp8OnlyDevices.insert(runSN)
+            saveVP8OnlyDevices()
+            debugLog("[编码] 记住 \(runSN) 仅支持 VP8（下次直接用，不再试错）")
+        }
+        failedCodecs.removeAll()
+        codecOverride = nil
+
         append(unexpected ? "⚠️ 投屏意外中断，请检查设备连接状况"
                           : "⏹ 投屏已结束")
 
@@ -4782,6 +4862,24 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         debugLog("[僵尸清单] 已保存 \(zombiePrefixes.count) 个 /24：\(zombiePrefixes.sorted().joined(separator: ","))")
     }
 
+    /// 加载「只支持 VP8 的设备」清单（文件不存在就空）
+    private func loadVP8OnlyDevices() {
+        guard let data = try? Data(contentsOf: Paths.vp8OnlyFile),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return }
+        vp8OnlyDevices = Set(arr)
+        debugLog("[编码兜底] 已加载 \(arr.count) 台仅支持 VP8 的设备")
+    }
+
+    private func saveVP8OnlyDevices() {
+        guard !demo else { return }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(vp8OnlyDevices.sorted()) {
+            try? data.write(to: Paths.vp8OnlyFile)
+        }
+        debugLog("[编码兜底] 已保存 \(vp8OnlyDevices.count) 台：\(vp8OnlyDevices.sorted().joined(separator: ","))")
+    }
+
     private func saveRecord(_ rec: DeviceRecord) { /* 不写磁盘 */ }
 
     /// 界面上可选的码率；旧版本存过 100M 之类的值要收敛回来，否则分段控件对不上
@@ -4791,6 +4889,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard let data = try? Data(contentsOf: Paths.settingsFile),
               var p = try? JSONDecoder().decode(Prefs.self, from: data) else { return }
         if !Self.bitrateOptions.contains(p.bitrate) { p.bitrate = "20M" }
+        // 界面只给 H.264 / H.265 两档（2026-12-16 用户定）。旧版本存过 vp8 / vp9 的要收敛回来，
+        // 否则分段控件选不中任何一档。VP8 只做后台兜底，不进偏好。
+        if p.codec != "h264" && p.codec != "h265" { p.codec = "h264" }
         prefs = p
     }
 
