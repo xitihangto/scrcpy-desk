@@ -231,11 +231,6 @@ final class AppModel: ObservableObject {
     /// 平时恒为 .ok —— 用户明确「后台怎么样不必让用户全知道」，所以这一行平时是绿的。
     @Published var adbServerState: ADBServerState = .ok
     @Published var linkMode: LinkMode = .wifi
-    /// 2 号卡开关**只在「设备栏做出新选择」时比对一次**（2026-12-15 用户定）。
-    /// 记的是「已经比对过的那台设备身份」；空 = 下一次选中算新选择。
-    /// ⛔ 同一台设备之后的链路变化（插线开无线通道、adbd 重启让 USB 短暂消失、无线掉线）
-    ///    **一律不再碰开关** —— 开关听用户的。
-    private var linkEvalKey = ""
     /// 点开关但该设备只支持另一种方式时，从 app 顶部下沉的提示（1 秒后自动消失）。
     @Published var linkTip: String? = nil
     private var linkTipWork: DispatchWorkItem?
@@ -2453,11 +2448,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return picked ?? (online.count == 1 ? online[0] : nil)
     }
 
-    /// 当前选中设备支持哪几种投屏方式。
+    /// 当前选中设备支持哪几种投屏方式 —— **严格按设备栏上屏画出的图标**（2026-12-15 用户定）。
+    /// 图标怎么画的（`mergedRow` 里 `if m.usb != nil` / `if m.wireless != nil`），这里就怎么算，
+    /// 判定与肉眼所见永远是同一份数据。
     var selectedLinkSupport: LinkSupport {
         guard let row = selectedRow else { return .none }
-        let usb = row.usb.map { $0.online || $0.handshaking } ?? false
-        let wifi = row.wireless.map { $0.online || $0.handshaking } ?? false
+        let usb = row.usb != nil
+        let wifi = row.wireless != nil
         switch (usb, wifi) {
         case (true, true): return .both
         case (true, false): return .usbOnly
@@ -2466,42 +2463,51 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// 2 号卡开关只在「设备栏做出新选择」时比对一次（2026-12-15 用户定）。
+    /// 预填充阶段：肉眼看到的设备栏**不是最终态**，2 号卡一律不判定（2026-12-15 用户定）。
+    /// 覆盖：启动预热 / 扫描 / 重新探测 / 进度补满 / 识别阶段 / 自愈与恢复宽限 / 待识别设备。
+    private var linkEvalBlocked: Bool {
+        if warmingUp { return true }
+        if scanRunning || redetecting || progressFilling || identifying { return true }
+        if healing || Date() < healGraceUntil { return true }
+        if !pendingIdentify.isEmpty { return true }
+        return false
+    }
+
+    /// 2 号卡开关：以**肉眼所见的设备栏**为唯一依据（2026-12-15 用户定）。
     ///
-    /// 规则：**新选择**（用户手选 / 只有一台在线被 app 自动选中）时，拿这台设备的
-    /// 支持情况对比开关当前值 ——
-    ///   · 当前值被这台设备支持（双在线、或只支持当前这一种）→ **绝对不动**；
-    ///   · 当前值不被支持 → 自动拨到它支持的那一档。
-    /// 同一台设备之后的链路变化一律不再比对。
-    ///
-    /// ⚠️ 为什么必须按「新选择」而不是每轮轮询都比对（这就是之前那个 bug）：
-    ///    `adb tcpip` 会让手机调试服务重启一次，USB 那条链路会短暂从 adb 列表消失、
-    ///    无线地址先出现 —— 这一瞬间支持情况是 `wifiOnly`，每轮比对就会把开关
-    ///    **永久**拨到无线。单手机插线开通道时必现。
+    /// 规则：
+    ///   · 设备栏这一行画出了哪些图标（USB / WiFi）= 这台设备的支持情况；
+    ///   · 开关当前值被支持 → **绝对不动**；
+    ///   · 当前值不被支持 → 拨到它支持的那一档。
+    /// ⛔ 预填充阶段整轮不判定（见 `linkEvalBlocked`）——
+    ///    那时设备栏还在搭台，不算「肉眼看见的真变化」。
+    /// ⛔ 没有任何真实在线链路的行（纯握手占位 / 离线行）也不判定。
     func syncLinkMode() {
-        guard let row = selectedRow else {
-            // 没有生效设备 → 开关不动；也不清比对记录：
-            // 瞬时「无设备」（握手抖动等）之后同一台设备回来，不能被当成新选择重新比对。
-            return
+        guard !linkEvalBlocked else { return }
+        guard let row = selectedRow else { return }
+        // 全是握手中占位或离线行 → 预填充，不判定
+        let usbOnline = row.usb?.online ?? false
+        let wifiOnline = row.wireless?.online ?? false
+        guard usbOnline || wifiOnline else { return }
+
+        // 支持情况 = 设备栏这一行画出来的图标
+        let usbShown = row.usb != nil
+        let wifiShown = row.wireless != nil
+        guard usbShown || wifiShown else { return }
+
+        // 当前值被支持 → 绝对不动
+        if linkMode == .usb, usbShown { return }
+        if linkMode == .wifi, wifiShown { return }
+
+        // 当前值不被支持 → 拨到它支持的那一档
+        if usbShown, !wifiShown {
+            linkMode = .usb
+            debugLog("[投屏方式] 设备栏 \(row.key) 只画出 USB → 开关拨到 USB")
+        } else if wifiShown, !usbShown {
+            linkMode = .wifi
+            debugLog("[投屏方式] 设备栏 \(row.key) 只画出 WiFi → 开关拨到无线")
         }
-        let key = row.key
-        guard key != linkEvalKey else { return }   // 同一台设备，不重复比对
-        linkEvalKey = key
-        switch selectedLinkSupport {
-        case .none, .both:
-            // both → 当前值必然被支持 → 绝对不动
-            break
-        case .usbOnly:
-            if linkMode != .usb {
-                linkMode = .usb
-                debugLog("[投屏方式] 新选择 \(key) 仅支持 USB → 开关拨到 USB")
-            }
-        case .wifiOnly:
-            if linkMode != .wifi {
-                linkMode = .wifi
-                debugLog("[投屏方式] 新选择 \(key) 仅支持 WiFi → 开关拨到无线")
-            }
-        }
+        // 两个图标都在 → 当前值必然被支持，上面已经 return
     }
 
     /// 用户点 2 号卡开关。
@@ -2562,8 +2568,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if !demo {
             // ⛔ 这里**不再触发 refresh()**：那次刷新会把设备栏整体覆盖、且没有沿用当前行序，
             //    表现就是「点选用瞬间两行闪换」。轮询本来就在跑，2 秒内自然会更新。
-            // 用户手动选用 = 一次新选择 → 开关重新比对该设备的支持情况
-            linkEvalKey = ""
+            // 用户手动选用 → 立刻按设备栏上屏状态比对一次（不等下一轮轮询，避免闪一下）
             syncLinkMode()
             updateHint()
         }
@@ -2582,7 +2587,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
         userSelectedSerial = ""
         targetSerial = ""
-        linkEvalKey = ""   // 取消选择 → 下一次选中算新选择
         debugLog("[操作] 点「已选」取消选择 → \(key.isEmpty ? "(无)" : key)")
         append("↩️ 已取消选择，请重新选用一台设备")
         updateHint()
@@ -3215,7 +3219,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         invalidateStuckPick("用户手动改选")
         let sn = d.serial.isEmpty ? d.addr : d.serial
         userSelectedSerial = sn
-        linkEvalKey = ""   // 用户手动选定 = 新选择，开关重新比对该设备的支持情况
         for k in Array(presence.keys) {
             presence[k]?.isPicked = (k == sn)
         }
@@ -3314,7 +3317,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         invalidateStuckPick("重置 App")
         targetSerial = ""
         userSelectedSerial = ""
-        linkEvalKey = ""        // 重置 = 从零开始：下一次选中算新选择
         autoDetectedUSB = ""
         devices = []
         presence.removeAll()     // 总状态同步清空
