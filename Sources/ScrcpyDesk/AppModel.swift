@@ -4444,7 +4444,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         if codecFallbackTried { args += ["--ignore-video-encoder-constraints"] }
         if prefs.noAudio { args += ["--no-audio"] }
         if prefs.fullscreen { args += ["-f"] }
-        if prefs.stayAwake { args += ["--stay-awake"] }
+        // 2026-12-16 用户定：后台参数从 `--stay-awake` 换成 `--keep-active`（scrcpy v4.0 新增），
+        // **UI 选项名「保持唤醒」不变**，只换传给 scrcpy 的参数。
+        // 区别：--stay-awake 改设备全局设置、且只在插线时有效；
+        //      --keep-active 定期发用户活动信号，**不改任何设置、插不插线都有效** —— 更干净、0 损失。
+        if prefs.stayAwake { args += ["--keep-active"] }
         if prefs.turnScreenOff { args += ["-S"] }
 
         stopRequested = false
