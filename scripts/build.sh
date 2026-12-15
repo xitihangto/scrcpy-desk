@@ -84,8 +84,13 @@ chmod 755 "$RES/bin/scrcpy" "$RES/bin/adb" "$RES/bin/scrcpy-server"
 
 # scrcpy 5.0.1 的 SCRCPY_ICON_DIR（目录）：约定放 scrcpy.png（程序图标）+ disconnected.png（断线图标）
 # ⚠️ 3.3.3 的 SCRCPY_ICON_PATH（单文件）在 5.0.1 已改名，不改就静默失效、图标退回默认安卓机器人
+#
+# ⛔ scrcpy.png **必须用 app 自己的图标**（$ROOT/Resources/icon.png），
+#    不能用 $VENDOR/icon.png —— 那是 scrcpy 自带的**安卓机器人**，拿它当图标等于没换
+#    （2026-12-16 用户真机发现的：第一版就是拷错了源，窗口图标一直是机器人）。
+#    win 端 build.sh 从一开始就用 Resources/icon.png，是对的。
 mkdir -p "$RES/icons"
-[ -f "$VENDOR/icon.png" ] && cp "$VENDOR/icon.png" "$RES/icons/scrcpy.png" || true
+[ -f "$ROOT/Resources/icon.png" ] && cp "$ROOT/Resources/icon.png" "$RES/icons/scrcpy.png" || true
 [ -f "$VENDOR/disconnected.png" ] && cp "$VENDOR/disconnected.png" "$RES/icons/" || true
 
 echo "== 签名（ad-hoc）"
