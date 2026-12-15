@@ -689,13 +689,18 @@ struct ContentView: View {
     ///   ④ 显示器
     ///
     /// ⚠️ 第 ②③④ 行统一加粗 600（用户看了真 app 截图后定的节奏）。
+    /// ⚠️ 颜色分两组对换（2026-12-15 用户定）：第一行 = 较淡的白（0.88），
+    ///    第二~四行 = 最白（Color.white）。改这两组时别混。
     private var statusCard: some View {
         GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
             VStack(alignment: .leading, spacing: 8) {
                 // ① 标题行：无圆点，纯「系统信息」四个字 + 重新探测按钮
                 HStack(spacing: 6) {
+                    // ⚠️ 颜色（2026-12-15 用户定）：第一行与第二~四行是**两组**，
+                    //    两组的「白的程度」对换 —— 第一行用较淡的白，第二~四行用最白。
                     Text("系统信息")
                         .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.88))
                     Spacer()
                     Button {
                         model.redetectAll()
