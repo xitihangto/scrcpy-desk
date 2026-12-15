@@ -1256,6 +1256,12 @@ struct ContentView: View {
         // 控制台 + 链路胶囊，整体水平居中
         HStack(spacing: 8) {
             Text("控制台").font(.system(size: 13, weight: .bold))
+                // 2 号卡开关「无法切换」的提示（2026-12-15 用户定）：**绝对横移**到「控制台」文案位置、
+                // 水平绝对居中并盖住它，高度不变（仍上下居中）。
+                // ⚠️ 必须挂在「控制台」这个 Text 上、而不是工具栏上 ——
+                //    挂工具栏会跟着整行居中，旁边有胶囊时提示条就偏了；
+                //    挂在 Text 上则「控制台」相对提示条永远水平居中。
+                .overlay { LinkTipLayer(model: model) }
             if model.running {
                 Chip(text: model.mirroringOverUSB ? "有线投屏中" : "无线投屏中", tint: Theme.accent)
             }
@@ -1264,12 +1270,6 @@ struct ContentView: View {
         .frame(height: 44)
         .padding(.horizontal, 16)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
-        // 2 号卡开关「无法切换」的提示（2026-12-15 用户定）：贴在**右侧吸顶栏的左侧**，
-        // 上下居中、左边距 12pt —— 不再从整个 app 顶部下沉（那样会压住标题栏）。
-        .overlay(alignment: .leading) {
-            LinkTipLayer(model: model)
-                .padding(.leading, 12)
-        }
         // 吸顶投影：只在真的滚起来时出现（对应 Windows 端 .toolbar.stuck 的 box-shadow）。
         // 不滚的时候透明度是 0，≤3 行观感与改动前完全一致。
         .overlay(alignment: .bottom) {
