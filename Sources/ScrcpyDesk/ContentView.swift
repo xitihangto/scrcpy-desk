@@ -1050,8 +1050,10 @@ struct ContentView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 5) {
+                // 常规体：这一行是纯中文，PingFang 在 medium 下笔画明显比旁边那截
+                // 英文/数字重（2026-12-16 用户肉眼看出来的）—— 降到 regular 与右侧齐平。
                 Text("基于开源项目")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(Theme.ink.opacity(0.92))
                 Text(verbatim: "· scrcpy \(model.version) · Apache-2.0")
                     .font(.system(size: 9))
