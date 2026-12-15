@@ -1261,7 +1261,11 @@ struct ContentView: View {
                 // ⚠️ 必须挂在「控制台」这个 Text 上、而不是工具栏上 ——
                 //    挂工具栏会跟着整行居中，旁边有胶囊时提示条就偏了；
                 //    挂在 Text 上则「控制台」相对提示条永远水平居中。
-                .overlay { LinkTipLayer(model: model) }
+                //
+                // ⚠️ **必须加 .fixedSize()**（2026-12-15 踩坑）：overlay 给子视图的提议尺寸
+                //    是父视图（「控制台」三个字，约 40pt）的尺寸，不加的话提示条会被压到只剩
+                //    一个圆圈 i 的宽度、文字被挤没了。fixedSize 让它按理想尺寸渲染、不被父视图压缩。
+                .overlay { LinkTipLayer(model: model).fixedSize() }
             if model.running {
                 Chip(text: model.mirroringOverUSB ? "有线投屏中" : "无线投屏中", tint: Theme.accent)
             }
