@@ -1617,7 +1617,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 演示模式
 
     private func applyDemo() {
-        version = "3.3.3"
+        version = "5.0.1"
         ready = true
         if demoCount >= 3 {
             // 3 台在线设备的演示——先播放"探测过程"，2.5 秒后设备才出现

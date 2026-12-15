@@ -1050,10 +1050,9 @@ struct ContentView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 5) {
-                Text("@xitihangto")
+                Text("基于开源项目")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.ink.opacity(0.92))
-                    .textSelection(.enabled)
                 Text(verbatim: "· scrcpy \(model.version) · Apache-2.0")
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.ink.opacity(0.62))
