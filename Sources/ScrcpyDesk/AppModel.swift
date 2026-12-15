@@ -194,7 +194,9 @@ final class AppModel: ObservableObject {
     /// 本轮失败时 scrcpy 打出的「List of video encoders」解析结果（空 = 没解析到 → 退回固定优先级）。
     private var listedCodecs: Set<String> = []
     /// 兜底链给的**一次性**编码覆盖（不落盘）。nil = 按用户偏好 prefs.codec 投。
-    /// ⛔ prefs.codec 永远只有 h264 / h265（界面只给两档），兜底链一律走这里，绝不写回偏好。
+    /// ⚠️ 2026-12-16 用户定（测试报告）：兜底落到 **h264 / h265**（界面有的那两档）时，
+    ///    **界面选中态要自动转移过去并落盘** —— 否则界面显示的编码和实际投的不一致。
+    ///    vp8 / vp9 / av1 界面没有对应档位，**不写回偏好**，仍然只走这里。
     private var codecOverride: String?
     /// 最近一条错误是否来自编码器创建失败（用来区分「不支持编码」和「真掉线」）
     private var lastErrorWasCodec = false
@@ -245,6 +247,16 @@ final class AppModel: ObservableObject {
     private func retryWithCodec(failed: String, next: String, seconds: Int) {
         append("⚠️ 这台设备不支持 \(Self.codecLabel(failed)) 编码，\(seconds) 秒后改用 \(Self.codecLabel(next)) 重试")
         codecOverride = next
+        // ── 界面自动转移（2026-12-16 用户定，测试报告）──
+        // 兜底落到界面有的那两档（h264 / h265）时，**偏好跟着改过去并落盘**：
+        // 否则界面显示的编码和实际投的不一致，下次启动还要白等一次失败。
+        // vp8 / vp9 / av1 界面没有对应档位，**不动 UI** —— 那三档只走 codecOverride + codecPins。
+        if next == "h264" || next == "h265" {
+            main { [weak self] in
+                guard let self, self.prefs.codec != next else { return }
+                self.prefs.codec = next      // didSet 会落盘
+            }
+        }
         let token = runToken
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds)) { [weak self] in
             // 期间用户又点了一次投屏 / 已经在投了 → 这次重试作废
@@ -617,7 +629,9 @@ final class AppModel: ObservableObject {
         loadRecord()
         loadZombiePrefixes()
         loadCodecPins()
-        appendNow("Scrcpy Desk 启动")
+        // 日志第一行向 win 靠齐（2026-12-16 用户定）：
+        // win 是 `Scrcpy Desk 0.3.2 启动（arm64）`，mac 写成 `Scrcpy Desk 1.1.1 启动（macOS Apple silicon）`。
+        appendNow("Scrcpy Desk \(SystemInfo.appVersion) 启动（macOS \(SystemInfo.archLabel)）")
         if demo {
             applyDemo()
             return

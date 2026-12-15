@@ -40,4 +40,24 @@ enum SystemInfo {
         26: "Tahoe",
         27: "Golden Gate",
     ]
+
+    /// App 版本号（与 win 的 `appVersion` 同一口径，日志第一行用）。
+    static let appVersion: String = {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }()
+
+    /// 芯片的展示名（2026-12-16 用户定：日志第一行向 win 靠齐）。
+    ///
+    /// win 那行是 `Scrcpy Desk 0.3.2 启动（arm64）` —— 括号里甩的是 arch 代号。
+    /// mac 侧改成用户看得懂的词：`启动（macOS Apple silicon）` / `启动（macOS Intel）`。
+    ///
+    /// ⚠️ 构建脚本按架构分别出包（`scripts/build.sh --arch arm64|x86_64`），
+    /// 所以**编译期判断就等于运行时真实架构**，不需要起外部命令查。
+    static let archLabel: String = {
+        #if arch(arm64)
+        return "Apple silicon"
+        #else
+        return "Intel"
+        #endif
+    }()
 }

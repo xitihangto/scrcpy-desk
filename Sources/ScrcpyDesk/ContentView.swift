@@ -1120,9 +1120,9 @@ struct ContentView: View {
         }
     }
 
-    private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
-    }
+    /// 版本号统一走 `SystemInfo.appVersion`（2026-12-16 用户定：日志第一行也要用，
+    /// ⛔ 不许在两处各读一次 Bundle —— 同一个决策只能有一个实现）。
+    private var appVersion: String { SystemInfo.appVersion }
 
     private func openRepo() {
         if let url = URL(string: "https://github.com/xitihangto/scrcpy-desk") {
