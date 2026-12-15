@@ -676,16 +676,26 @@ struct ContentView: View {
         }
     }
 
-    /// 1 号卡片：当前选定设备的放大具象化（不是"连接"动作，而是"即将投这个"）
+    /// 1 号卡：系统信息（2026-12-15 用户定的文案大洗盘）。
+    ///
+    /// 原来这里叫「即将投屏的设备」，显示设备名 / 型号 / SN / Android / 地址 ——
+    /// 设备名和序列号与 2 号卡重复，型号与 Android 版本在设备栏已有完整信息。
+    /// 用户定：**2 号卡只做摘要，不重复太多信息反而更好**，所以 1 号卡改成纯系统信息。
+    ///
+    /// 四行恒定（不随选没选设备跳变）：
+    ///   ① 「系统信息」+「重新探测」按钮（无圆点）
+    ///   ② 系统版本
+    ///   ③ 圆点 + adb server 状态（绿 / 橙黄 / 红）
+    ///   ④ 显示器
+    ///
+    /// ⚠️ 第 ②③④ 行统一加粗 600（用户看了真 app 截图后定的节奏）。
     private var statusCard: some View {
-        let dev = model.selectedDevice
-        return GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
+        GlassPanel(tint: Theme.teal, tint2: Theme.mintBright) {
             VStack(alignment: .leading, spacing: 8) {
-                // 顶部：状态点 + 一句话状态 + 重新探测
+                // ① 标题行：无圆点，纯「系统信息」四个字 + 重新探测按钮
                 HStack(spacing: 6) {
-                    StatusDot(color: statusDot)
-                    Text(statusTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("系统信息")
+                        .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
                     Button {
                         model.redetectAll()
@@ -713,60 +723,42 @@ struct ContentView: View {
                     .disabled(model.busy || model.scanRunning)
                 }
 
-                if let d = dev {
-                    // 设备名（放大）
-                    Text(model.displayName(for: d))
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        
-                    // 详细信息：型号 · SN · Android
-                    if let k = model.knownInfo(for: d.serial), !k.serial.isEmpty {
-                        Text(verbatim: [k.model, "SN \(k.serial)",
-                                        k.android.isEmpty ? "" : "Android \(k.android)"]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.80))
-                            .lineLimit(1)
-                                                }
+                // ② 系统版本
+                Text(SystemInfo.osVersion)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                    // 地址 + 连接方式
-                    HStack(spacing: 6) {
-                        Image(systemName: d.isUSB ? "cable.connector" : "wifi")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(verbatim: d.isUSB ? "USB 有线 · \(d.serial)" : displayAddr(d.serial))
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
-                                                }
-                    .foregroundStyle(Color.white.opacity(0.92))
-                } else {
-                    // 未选定 / 未连接
-                    Text(model.isUndecided ? "多台设备，请选择" : "未连接")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.88))
-                    // 占位行：保持与"有设备"时相同高度（型号/SN/Android 那行）
-                    Text("暂无型号")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.55))
-                    Text("点右上角「重新探测」或插线开始")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                // ③ adb server 状态：圆点颜色即状态
+                //   绿 = 正常 / 橙黄 = 真自愈中 / 红 = 失去响应（app 修不了，要用户自己处理）
+                HStack(spacing: 6) {
+                    StatusDot(color: adbDotColor)
+                    Text(model.adbServerState.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+
+                // ④ 显示器
+                Text(SystemInfo.display)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
     }
 
-    private var statusTitle: String {
-        if model.selectedDevice != nil { return "即将投屏的设备" }
-        if model.isUndecided { return "多台设备在线" }
-        return "暂无设备"
-    }
-
-    /// 只有真的连着无线才显示地址；否则一律不显示旧 IP（USB 状态在下面的卡里）
-    private var statusDot: Color {
-        if model.selectedDevice != nil { return Theme.ok }
-        if model.isUndecided { return Theme.warn }
-        return Color.white.opacity(0.55)
+    /// adb server 圆点颜色（用户定的三态语义，见 ADBServerState）。
+    /// 「恢复中」用左下角提示那个橙黄（Theme.warn），**不用纯黄**。
+    private var adbDotColor: Color {
+        switch model.adbServerState {
+        case .ok: return Theme.ok
+        case .healing: return Theme.warn
+        case .stuck: return Theme.bad
+        }
     }
 
     /// 2 号卡：投屏方式（2026-12-15 用户定的改版）。

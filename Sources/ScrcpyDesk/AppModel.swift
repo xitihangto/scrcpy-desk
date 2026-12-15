@@ -66,6 +66,23 @@ enum LinkMode {
     var label: String { self == .usb ? "USB" : "无线" }
 }
 
+/// adb server 状态（1 号卡第三行用，2026-12-15 用户定）。
+/// ⚠️ 三态的语义是用户定的，别自己改：
+/// · ok      —— 正常（系统绿）
+/// · healing —— 恢复中（左下角那个橙黄，**真自愈专用**）
+/// · stuck   —— 失去响应（系统红，别人的 server 僵死 / 自愈失败 / 投屏中不自愈 / 试满 2 次放弃）
+enum ADBServerState {
+    case ok, healing, stuck
+
+    var label: String {
+        switch self {
+        case .ok: return "adb server 5037 · 正常"
+        case .healing: return "adb server 5037 · 恢复中"
+        case .stuck: return "adb server 5037 · 失去响应"
+        }
+    }
+}
+
 /// 当前选中设备支持哪几种投屏方式（2 号卡第二行文案用）。
 enum LinkSupport {
     case none        // 还没选设备
@@ -210,6 +227,9 @@ final class AppModel: ObservableObject {
 
     /// 2 号卡「投屏方式」开关（2026-12-15 用户定的改版）。
     /// **默认无线、且不落盘** —— 每次开 app 都从无线起步（本 app 以无线投屏为初衷）。
+    /// adb server 三态（1 号卡第三行）。只在确诊僵死 / 开始自愈 / 恢复这三处改，
+    /// 平时恒为 .ok —— 用户明确「后台怎么样不必让用户全知道」，所以这一行平时是绿的。
+    @Published var adbServerState: ADBServerState = .ok
     @Published var linkMode: LinkMode = .wifi
     /// 点开关但该设备只支持另一种方式时，从 app 顶部下沉的提示（1 秒后自动消失）。
     @Published var linkTip: String? = nil
@@ -883,6 +903,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         healAttempts += 1
         healing = true
+        // 1 号卡第三行：真自愈进行中 → 橙黄（用户定：恢复中只给真自愈用）
+        main { self.adbServerState = .healing }
         // 静默整个恢复过程的常规日志（自愈自己的三句话走 appendForce，不受影响）。
         // 40 秒是「万一流程卡住，静默也能自己到期」的兜底 —— 用时间戳不用开关就是为这个。
         logMuteUntil = Date().addingTimeInterval(40)
@@ -902,6 +924,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 出僵死提示（每次僵死只出一次，服务恢复后重置）
     private func notifyStuck(own: Bool, reason: String, pid: Int32?, path: String?) {
+        // 1 号卡第三行：确诊僵死且**不动手**（别人的 server / 投屏中 / 试满 2 次 / 自愈失败）→ 红
+        main { self.adbServerState = .stuck }
         guard !serverStuckNotified else { return }
         serverStuckNotified = true
         debugLog("[健康] 出提示（\(reason)）")
@@ -990,6 +1014,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         main {
             self.healing = false
             self.serverStuckNotified = false
+            self.adbServerState = .ok
             self.healGraceUntil = Date().addingTimeInterval(2)
             self.appendForce("⚠️ adb server 成功重启，已恢复")
             // ⚠️ **恢复提示一出，静默立刻清零**（2026-12-14 用户定，与 win 对齐）：
@@ -1031,6 +1056,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 if self.serverStuckNotified || self.healAttempts > 0 {
                     self.serverStuckNotified = false
                     self.healAttempts = 0
+                    // 1 号卡第三行：服务恢复响应 → 回绿（别人的 server 那种只有走这里才能还原）
+                    main { self.adbServerState = .ok }
                     self.debugLog("[健康] adb server 已恢复响应")
                     // ⚠️ **恢复点一**（2026-12-14 用户定）：还原僵死前的选择 + 给一段宽限。
                     // 「别人的 server」那种情况 app 不动手，只有走这里才能还原。
