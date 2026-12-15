@@ -61,9 +61,11 @@ struct Device: Identifiable, Hashable {
 }
 
 /// 2 号卡开关的两档：USB 有线 / WiFi 无线（2026-12-15 用户定）。
+/// 第一行文案（2026-12-15 用户定）：无线 = 「WIFI（无线）」，有线 = 「USB（优先）」。
+/// ⚠️ 第三行「当前设备支持投屏方式：」后面那截**保持纯英文**（见 LinkSupport.label），别跟着改。
 enum LinkMode {
     case usb, wifi
-    var label: String { self == .usb ? "USB" : "无线" }
+    var label: String { self == .usb ? "USB（优先）" : "WIFI（无线）" }
 }
 
 /// adb server 状态（1 号卡第三行用，2026-12-15 用户定）。
