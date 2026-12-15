@@ -75,9 +75,10 @@ enum Paths {
     static var settingsFile: URL { support.appendingPathComponent("settings.json") }
     /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。唯一落盘的"环境特征"，重置 App 时随目录删除。
     static var zombieFile: URL { support.appendingPathComponent("zombie_prefixes.json") }
-    /// **只支持 VP8 的设备**（SN 清单，2026-12-16 用户定）。重置 App 时随目录删除。
-    /// 只记「连 H.264 都不支持、只能走 VP8」这种真异常；H.265→H.264 的常态兜底不记。
-    static var vp8OnlyFile: URL { support.appendingPathComponent("vp8_only_devices.json") }
+    /// **只能用兜底编码的设备**（SN → 编码档，2026-12-16 用户定）。重置 App 时随目录删除。
+    /// 只记「H.264 / H.265 都不行、最终靠 VP8 / VP9 / AV1 投成功」这种真异常；
+    /// H.265→H.264 的常态兜底不记，全不支持也不记。
+    static var codecPinFile: URL { support.appendingPathComponent("codec_pinned.json") }
 
     /// 连目录一起删掉，模拟"从没安装过"
     static func nukeSupportDir() {

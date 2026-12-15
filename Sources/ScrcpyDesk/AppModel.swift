@@ -202,17 +202,25 @@ final class AppModel: ObservableObject {
     private var runCodec = ""
     private var runSN = ""
     private var runStartedAt = Date()
-    /// 本轮是否走了「该设备仅支持 VP8」的落盘记录（走了就不再往下降）
+    /// 本轮是否走了「该设备只能用某兜底编码」的落盘记录（走了就不再往下降）
     private var runFromRecord = false
     /// 每次 startScrcpy 自增：延迟 1 秒的「✅ 投屏已启动」靠它确认自己还属于当前这一轮
     private var runToken = 0
-    /// 落盘记录：**只支持 VP8 的设备**（SN 集合）。下次投屏直接用 VP8，不用再白等一次失败。
-    private var vp8OnlyDevices: Set<String> = []
+    /// 落盘记录：**只能走兜底编码的设备**（SN → 编码档）。下次投屏直接用它，不用再白等一次失败。
+    private var codecPins: [String: String] = [:]
 
-    /// 本 app 提供给 scrcpy 的编码档，按**换档优先级**排列：h265 > h264 > vp8。
-    /// ⚠️ 界面只给 H.264 / H.265 两档（用户定：选择过多不是好事）；VP8 纯后台兜底，
-    ///    AV1 / VP9 彻底不做。
-    static let appCodecs = ["h265", "h264", "vp8"]
+    /// 本 app 提供给 scrcpy 的编码档，按**换档优先级**排列（2026-12-16 用户定）。
+    ///
+    /// ⚠️ 界面只给 H.264 / H.265 两档（选择过多不是好事）；其余三档**纯后台兜底**，
+    ///    只有前面全都不行时才会用到 —— scrcpy 5.0.1 的 `--video-codec` 本来就支持这五个。
+    ///
+    /// 顺序理由：
+    ///   h265  效率最高，用户偏好里就有它；
+    ///   h264  兼容性之王，设备端硬编 + 电脑端硬解都有（实测电视上它才是最优解）；
+    ///   vp8   老设备 / 盒子友好，用户原定顺序里它是第一个兜底；
+    ///   vp9   效率接近 H.265，但电脑端硬解不如 H.264/H.265 普遍；
+    ///   av1   效率最好但设备端硬编极罕见、软编极慢 —— 只当最后一道保险。
+    static let appCodecs = ["h265", "h264", "vp8", "vp9", "av1"]
 
     /// 这条输出是不是"编码器创建失败"（设备不支持该编码）。
     /// 只认 scrcpy 明确说的这两类，避免把真断线误判成编码问题。
@@ -221,11 +229,13 @@ final class AppModel: ObservableObject {
             || line.contains("Failed to initialize video/")
     }
 
-    /// 编码档的展示名。界面上只会出现 H.264 / H.265，VP8 只在日志里出现。
+    /// 编码档的展示名。界面上只会出现 H.264 / H.265，其余三档只在日志里出现。
     static func codecLabel(_ raw: String) -> String {
         switch raw {
         case "h265": return "H.265"
         case "vp8":  return "VP8"
+        case "vp9":  return "VP9"
+        case "av1":  return "AV1"
         default:     return "H.264"
         }
     }
@@ -606,7 +616,7 @@ final class AppModel: ObservableObject {
         loadPrefs()
         loadRecord()
         loadZombiePrefixes()
-        loadVP8OnlyDevices()
+        loadCodecPins()
         appendNow("Scrcpy Desk 启动")
         if demo {
             applyDemo()
@@ -3349,8 +3359,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         try? FileManager.default.removeItem(at: Paths.settingsFile)
         try? FileManager.default.removeItem(at: logURL)
         Paths.nukeSupportDir()
-        // 「仅支持 VP8」的落盘记录随重置一起清（文件已随目录删除，这里清内存里的那份）
-        vp8OnlyDevices.removeAll()
+        // 「只能用兜底编码」的落盘记录随重置一起清（文件已随目录删除，这里清内存里的那份）
+        codecPins.removeAll()
         failedCodecs.removeAll()
         codecOverride = nil
         // 窗口位置 / 大小**不**归零（2026-12-12 用户要求，与 Windows 端一致）：
@@ -4458,10 +4468,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         runToken += 1
         runStartedAt = Date()
         var codec = prefs.codec
-        if !sn.isEmpty, vp8OnlyDevices.contains(sn) {
-            codec = "vp8"
+        if let pinned = codecPins[sn], !sn.isEmpty {
+            codec = pinned
             runFromRecord = true
-            append("该设备仅支持VP8编码，已自动切换，可能造成CPU占用较高")
+            append("该设备仅支持\(Self.codecLabel(pinned))编码，已自动切换，可能造成CPU占用较高")
         } else if let ov = codecOverride {
             codec = ov
         }
@@ -4717,20 +4727,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 return
             }
             debugLog("[编码] 已试完 \(failedCodecs.sorted()) 仍失败，清单=\(listedCodecs.sorted()) → 无法投屏")
-            append("⚠️ 这台设备不支持 H.264 / H.265 / VP8 编码，无法投屏")
+            append("⚠️ 这台设备不支持本 app 提供的任何编码方式，无法投屏")
             failedCodecs.removeAll()
             codecOverride = nil
             updateHint()
             return
         }
 
-        // ② 真的投成功过（跑满 3 秒且全程无编码器错误）→ 兜底链最终落在 VP8 才落盘。
-        //    ⛔ H.265→H.264 的常态兜底**不记**；全不支持也不记（记了也没用）。
+        // ② 真的投成功过（跑满 3 秒且全程无编码器错误）→ 最终落在**兜底编码**才落盘。
+        //    ⛔ H.265→H.264 的常态兜底**不记**（几乎所有设备都支持 H.264，记了没意义还污染数据）；
+        //    全不支持也不记（记了也没用）。
         if !codecFailed, Date().timeIntervalSince(runStartedAt) >= 3,
-           runCodec == "vp8", !runSN.isEmpty, !vp8OnlyDevices.contains(runSN) {
-            vp8OnlyDevices.insert(runSN)
-            saveVP8OnlyDevices()
-            debugLog("[编码] 记住 \(runSN) 仅支持 VP8（下次直接用，不再试错）")
+           runCodec != "h264", runCodec != "h265",
+           !runSN.isEmpty, codecPins[runSN] == nil {
+            codecPins[runSN] = runCodec
+            saveCodecPins()
+            debugLog("[编码] 记住 \(runSN) 只能用 \(Self.codecLabel(runCodec))（下次直接用，不再试错）")
         }
         failedCodecs.removeAll()
         codecOverride = nil
@@ -4862,22 +4874,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         debugLog("[僵尸清单] 已保存 \(zombiePrefixes.count) 个 /24：\(zombiePrefixes.sorted().joined(separator: ","))")
     }
 
-    /// 加载「只支持 VP8 的设备」清单（文件不存在就空）
-    private func loadVP8OnlyDevices() {
-        guard let data = try? Data(contentsOf: Paths.vp8OnlyFile),
-              let arr = try? JSONDecoder().decode([String].self, from: data) else { return }
-        vp8OnlyDevices = Set(arr)
-        debugLog("[编码兜底] 已加载 \(arr.count) 台仅支持 VP8 的设备")
+    /// 加载「只能用兜底编码的设备」清单（文件不存在就空）
+    private func loadCodecPins() {
+        guard let data = try? Data(contentsOf: Paths.codecPinFile),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        codecPins = dict
+        debugLog("[编码兜底] 已加载 \(dict.count) 台只能用兜底编码的设备")
     }
 
-    private func saveVP8OnlyDevices() {
+    private func saveCodecPins() {
         guard !demo else { return }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(vp8OnlyDevices.sorted()) {
-            try? data.write(to: Paths.vp8OnlyFile)
+        if let data = try? enc.encode(codecPins) {
+            try? data.write(to: Paths.codecPinFile)
         }
-        debugLog("[编码兜底] 已保存 \(vp8OnlyDevices.count) 台：\(vp8OnlyDevices.sorted().joined(separator: ","))")
+        debugLog("[编码兜底] 已保存 \(codecPins.count) 台："
+                 + codecPins.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","))
     }
 
     private func saveRecord(_ rec: DeviceRecord) { /* 不写磁盘 */ }
