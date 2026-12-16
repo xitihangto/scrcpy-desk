@@ -13,8 +13,13 @@ struct StuckOverlay: View {
     @ObservedObject var model: AppModel
     /// 勾选框：只存在于弹窗生命周期内，关掉即失效
     @State private var agreed = false
-    /// 「复制命令」按钮的实测高度（冒泡要落在它正下方 4px）
-    @State private var copyBtnH: CGFloat = 0
+    /// 「复制命令」点完：图标换成绿色勾，2 秒后恢复（2026-12-16 用户定，取代冒泡）
+    @State private var copied = false
+    /// 连续点击时用来作废上一次定时器的令牌
+    @State private var copyToken = 0
+    /// 占用者路径 hover 提示：200ms 后弹出完整路径（2026-12-16 用户定）
+    @State private var showPathTip = false
+    @State private var pathTipWork: DispatchWorkItem?
 
     private var recovered: Bool { model.stuckPhase == .recovered }
     private var cleaning: Bool { model.stuckPhase == .cleaning }
@@ -76,13 +81,9 @@ struct StuckOverlay: View {
                     .foregroundStyle(ink2)
             }
             Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(timeLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink3)
-                Button("关闭") { model.closeStuckDialog() }
-                    .buttonStyle(StuckGhostButton())
-            }
+            // 2026-12-16 用户定：关闭按钮上方的时间文案（检测于 / 已恢复于）全部去掉，位置让给按钮。
+            Button("关闭") { model.closeStuckDialog() }
+                .buttonStyle(StuckGhostButton())
         }
     }
 
@@ -93,13 +94,9 @@ struct StuckOverlay: View {
         return "检测到adb服务端口无响应，程序无法正常运行"
     }
 
-    private var timeLabel: String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        if recovered, let t = model.stuckRecoveredAt { return "已恢复于 \(f.string(from: t))" }
-        if let t = model.stuckDetectedAt { return "检测于 \(f.string(from: t))" }
-        return ""
-    }
+    // 2026-12-16 用户定：原来的 timeLabel（「检测于 HH:mm」/「已恢复于 HH:mm」）整条去掉 ——
+    // 关闭按钮上方不留任何文案，位置让给按钮。stuckDetectedAt / stuckRecoveredAt 仍留着，
+    // 只进 debug.log，不进界面。
 
     // MARK: 事实条（横跨三列）
 
@@ -114,6 +111,27 @@ struct StuckOverlay: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // hover 停 200ms 弹出**完整路径**（2026-12-16 用户定）：
+                // 事实条宽度固定，路径再长就会被中间截断，hover 补全。
+                // ⚠️ 用 popover 而不是 overlay：overlay 会被后面的兄弟视图盖住（冒泡那次踩过）。
+                .onHover { inside in
+                    pathTipWork?.cancel()
+                    if inside {
+                        let work = DispatchWorkItem { showPathTip = true }
+                        pathTipWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+                    } else {
+                        showPathTip = false
+                    }
+                }
+                .popover(isPresented: $showPathTip, arrowEdge: .top) {
+                    Text(model.stuckPath.isEmpty ? "未知程序（拿不到路径）" : model.stuckPath)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 560, alignment: .leading)
+                        .padding(10)
+                }
             Text(model.stuckPID.map { "进程号 \($0)" } ?? "无进程号")
                 .font(.system(size: 11, design: .monospaced))
                 .padding(.horizontal, 8)
@@ -213,41 +231,37 @@ struct StuckOverlay: View {
                 costBlock("只影响占用 5037 的", "这一个进程", "，别的什么都不动。", good: true)
 
                 HStack(spacing: 8) {
-                    Button { model.copyStuckCommand() } label: {
+                    Button {
+                        model.copyStuckCommand()
+                        // 图标立刻换成绿色勾，2 秒后恢复成原来的图标（2026-12-16 用户定）
+                        copied = true
+                        copyToken += 1
+                        let token = copyToken
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            // 连点时只有最后一次的定时器生效，别把后一次的勾提前打回
+                            if copyToken == token { copied = false }
+                        }
+                    } label: {
                         HStack(spacing: 6) {
                             Text("复制命令")
-                            Image(systemName: "doc.on.doc")
+                            // ⚠️ 图标与勾的**占位必须完全一致**（2026-12-16 用户实测）：
+                            //    勾比 SF Symbol 窄，切换那一瞬间整行文字会被带着左右抖一下。
+                            //    两个都塞进同一个 16×16 的框里，宽度高度都不变，文字纹丝不动。
+                            Group {
+                                if copied {
+                                    // 勾用**文字**（不是 SF Symbol），绿色取 ① 标签那套 Theme.ok
+                                    Text("✓")
+                                        .foregroundStyle(Theme.ok)
+                                } else {
+                                    Image(systemName: "doc.on.doc")
+                                }
+                            }
+                            .frame(width: 16, height: 16)
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(StuckButton())
                     .disabled(actionsDisabled)
-                    // 量出按钮实际高度（样式里是 32，但别把魔法数字散在两处）
-                    .background(
-                        GeometryReader { g in
-                            Color.clear
-                                .onAppear { copyBtnH = g.size.height }
-                                .onChange(of: g.size.height) { _, h in copyBtnH = h }
-                        }
-                    )
-                    // 冒泡「已复制」：**贴在复制按钮正下方、水平居中、间距 4px**（2026-12-16 用户定）
-                    // ⚠️ 13:47 真机实测：原来用 `.overlay(alignment: .bottom)` + `alignmentGuide(.bottom)`
-                    //    写法，冒泡**压在按钮上**而不是落到按钮下方 —— alignmentGuide 那套不可靠，弃用。
-                    //    现在用「顶对齐 + 实测高度偏移」，位置由算术保证：
-                    //    冒泡顶边 = 按钮顶边 + 按钮高度 + 4px = 按钮底边下方 4px，水平按按钮中线居中。
-                    .overlay(alignment: .top) {
-                        if let t = model.toast {
-                            Text(t)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(Capsule().fill(Color.black.opacity(0.82)))
-                                .fixedSize()
-                                .offset(y: (copyBtnH > 0 ? copyBtnH : 32) + 4)
-                                .allowsHitTesting(false)
-                        }
-                    }
 
                     Button { model.openTerminalApp() } label: {
                         HStack(spacing: 6) {
@@ -259,10 +273,6 @@ struct StuckOverlay: View {
                     .buttonStyle(StuckButton())
                     .disabled(actionsDisabled)
                 }
-                // ⚠️ 13:53 真机实测：冒泡位置对了，但**被下面那行灰色说明文字盖住** ——
-                //    SwiftUI 里后写的兄弟视图画在上面，冒泡挂在按钮（靠前的兄弟）身上就吃亏。
-                //    给整行按钮抬 zIndex：这一行连同按钮上的冒泡一起画到说明文字之上。
-                .zIndex(1)
                 Text("app 只是帮你把命令摆好、把终端打开 —— 按不按回车由你决定。")
                     .font(.system(size: 11))
                     .foregroundStyle(ink3)
@@ -615,6 +625,8 @@ struct StuckDangerButton: ButtonStyle {
 
 private struct StuckGhostButtonBody: View {
     let configuration: ButtonStyleConfiguration
+    /// hover 态（2026-12-16 用户定：保留原有 hover 底色；描边**恒定 1px**，hover 不加粗）
+    @State private var hovering = false
 
     var body: some View {
         configuration.label
@@ -624,9 +636,17 @@ private struct StuckGhostButtonBody: View {
             .padding(.horizontal, 12)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(configuration.isPressed ? Color(red: 0.906, green: 0.914, blue: 0.941)
-                                                  : Color(red: 0.945, green: 0.949, blue: 0.965))
+                    .fill(configuration.isPressed || hovering
+                          ? Color(red: 0.906, green: 0.914, blue: 0.941)
+                          : Color(red: 0.945, green: 0.949, blue: 0.965))
             )
+            // 50% 灰描边，恒定 1px。
+            // ⚠️ 用 overlay + strokeBorder 而不是 .border —— 后者会把按钮撑大一圈、文字跟着抖。
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.gray.opacity(0.5), lineWidth: 1)
+            )
+            .onHover { hovering = $0 }
     }
 }
 

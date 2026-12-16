@@ -307,8 +307,6 @@ final class AppModel: ObservableObject {
     /// 初始化前的闸门拦下过（别人的 server 占着 5037 且不回应）→ 恢复后要补做初始化
     private var initBlockedByForeign = false
     private var stuckCountdownTimer: Timer?
-    /// 冒泡提示（「已复制」）
-    @Published var toast: String? = nil
     @Published var linkMode: LinkMode = .wifi
     /// 点开关但该设备只支持另一种方式时，从 app 顶部下沉的提示（1 秒后自动消失）。
     @Published var linkTip: String? = nil
@@ -1094,10 +1092,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     var canAuthorizedClean: Bool { stuckPID != nil }
 
     /// ① 复制命令：只写剪贴板，不执行任何东西（不越界）
+    /// ⚠️ 反馈不在这里做：点完由弹窗把图标换成绿色勾 2 秒（2026-12-16 用户定，冒泡已取消）
     func copyStuckCommand() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(stuckCommand, forType: .string)
-        showToast("已复制")
         debugLog("[弹窗] 已复制命令：\(stuckCommand)")
     }
 
@@ -1139,15 +1137,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             DispatchQueue.main.async {
                 self?.append("⚠️ 未能新开终端窗口（可能未授权自动化），已切到现有终端窗口")
             }
-        }
-    }
-
-    /// 冒泡提示（用户 09:27 定：「复制命令」点完要有反馈）
-    func showToast(_ text: String) {
-        toast = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
-            guard let self, self.toast == text else { return }
-            self.toast = nil
         }
     }
 
