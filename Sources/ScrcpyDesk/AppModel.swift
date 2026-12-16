@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 extension Notification.Name {
     /// 重置 App 后请求把窗口恢复成默认大小
@@ -78,11 +79,20 @@ enum ADBServerState {
 
     var label: String {
         switch self {
-        case .ok: return "adb server 5037 · 正常"
-        case .healing: return "adb server 5037 · 恢复中"
-        case .stuck: return "adb server 5037 · 失去响应"
+        // ⚠️ 2026-12-16 用户定：去掉端口号 5037（含它前面那个空格）。
+        case .ok: return "adb server · 正常"
+        case .healing: return "adb server · 恢复中"
+        case .stuck: return "adb server · 失去响应"
         }
     }
+}
+
+/// 僵死修复弹窗当前阶段（2026-12-16 用户定）。
+enum StuckPhase {
+    case stuck      // 僵死中，等用户处理
+    case cleaning   // ③「帮我清理」执行中
+    case failed     // ③ 失败 —— 弹窗留着，让用户自己关
+    case recovered  // 服务已恢复，倒计时自动关闭
 }
 
 /// 当前选中设备支持哪几种投屏方式（2 号卡第二行文案用）。
@@ -275,6 +285,30 @@ final class AppModel: ObservableObject {
     /// adb server 三态（1 号卡第三行）。只在确诊僵死 / 开始自愈 / 恢复这三处改，
     /// 平时恒为 .ok —— 用户明确「后台怎么样不必让用户全知道」，所以这一行平时是绿的。
     @Published var adbServerState: ADBServerState = .ok
+
+    // MARK: 别人的 server 僵死 · 修复弹窗（2026-12-16 用户定，设计稿 v0.10）
+    //
+    // ⛔ 三条红线：绝不无感自发执行 / 授权只对本次生效（勾选不落盘、不记忆）/
+    //    先摆事实（进程名 + 进程号 + 路径 + 完整命令）再让用户勾。
+    // 弹窗只挂在「别人的 server」这一支；投屏中不弹；试满 2 次（自己的 server）也不弹。
+    @Published var stuckDialogShown = false
+    @Published var stuckPhase: StuckPhase = .stuck
+    @Published var stuckPID: Int32? = nil
+    @Published var stuckPath = ""              // 完整路径；空 = 拿不到
+    @Published var stuckDetectedAt: Date? = nil
+    @Published var stuckRecoveredAt: Date? = nil
+    /// ③「帮我清理」是否由 app 代执行过。
+    /// 用来区分「③ 成功恢复」（按钮变绿「清理成功」）与「① 用户自己清理后恢复」（按钮保持「帮我清理」）。
+    /// ⚠️ 任何恢复都要出绿色胶囊「已恢复端口响应」—— 不限于 ③（2026-12-16 用户定）。
+    @Published var stuckCleanedByApp = false
+    @Published var stuckCountdown = 3
+    /// 本轮僵死是否已经弹过 / 已被用户关掉 —— 防频繁弹起（服务恢复后才重置）
+    private var stuckRoundDone = false
+    /// 初始化前的闸门拦下过（别人的 server 占着 5037 且不回应）→ 恢复后要补做初始化
+    private var initBlockedByForeign = false
+    private var stuckCountdownTimer: Timer?
+    /// 冒泡提示（「已复制」）
+    @Published var toast: String? = nil
     @Published var linkMode: LinkMode = .wifi
     /// 点开关但该设备只支持另一种方式时，从 app 顶部下沉的提示（1 秒后自动消失）。
     @Published var linkTip: String? = nil
@@ -926,12 +960,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         // 投屏中不自愈（用户 2026-12-13 选 A：自愈会掐断投屏，用户会以为是 app 抽风）
         if running {
-            notifyStuck(own: own, reason: "投屏中，不自愈", pid: owner?.pid, path: owner?.path)
+            // ⚠️ 投屏中**不弹窗**（会盖住画面），所以文案不能说「已弹出处理窗口」。
+            notifyStuck(own: own, reason: "投屏中，不自愈", pid: owner?.pid, path: owner?.path,
+                        whileProjecting: true)
             return
         }
         // 别人的 server / 查不到 → 不碰，出长文案（文案带上实测到的进程号）
         guard own else {
             notifyStuck(own: false, reason: "别人的 server，不越界", pid: owner?.pid, path: owner?.path)
+            let p = owner?.pid, path = owner?.path
+            main { self.presentStuckDialogIfNeeded(pid: p, path: path) }
             return
         }
         // 自愈上限 2 次（防止 server 起来又僵死时无限循环重启）
@@ -971,22 +1009,246 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     /// 出僵死提示（每次僵死只出一次，服务恢复后重置）
-    private func notifyStuck(own: Bool, reason: String, pid: Int32?, path: String?) {
+    /// - Parameter whileProjecting: true = **投屏进行中**。这一路既不弹窗也不重启服务，
+    ///   所以文案必须和实际行为对上（2026-12-16 用户定：文案与行为不一致要修）。
+    private func notifyStuck(own: Bool, reason: String, pid: Int32?, path: String?,
+                             whileProjecting: Bool = false) {
         // 1 号卡第三行：确诊僵死且**不动手**（别人的 server / 投屏中 / 试满 2 次 / 自愈失败）→ 红
         main { self.adbServerState = .stuck }
         guard !serverStuckNotified else { return }
         serverStuckNotified = true
         debugLog("[健康] 出提示（\(reason)）")
-        let text = own ? Self.serverStuckOwnGuide : Self.serverStuckGuide(pid: pid, path: path)
-        main { self.appendForce(text) }
+        if own {
+            main { self.appendForce(whileProjecting
+                                    ? Self.serverStuckOwnWhileProjecting
+                                    : Self.serverStuckOwnGuide) }
+        } else {
+            // 2026-12-16 用户定：别人的 server 改成弹窗，log 框只留一行；
+            // 完整长文案只进 debug.log（排查时还能捞到原文）。
+            debugLog("[健康] 完整长文案（已改为弹窗，仅进 debug.log）：\n" + Self.serverStuckGuide(pid: pid, path: path))
+            // ⚠️ 投屏中**不弹窗**（presentStuckDialogIfNeeded 里有 guard !running），
+            //    这时绝不能说「已弹出处理窗口」—— 投屏结束后下一轮才会弹。
+            main { self.appendForce(whileProjecting
+                                    ? "❗ adb服务端口无响应，投屏结束后将弹出处理窗口"
+                                    : "❗ adb服务端口无响应，已弹出处理窗口") }
+        }
+    }
+
+    // ── 僵死修复弹窗：别人的 server（2026-12-16 用户定） ──
+
+    /// 确诊「别人的 server」僵死 → 弹窗。每次僵死只弹一次；投屏中不弹。
+    private func presentStuckDialogIfNeeded(pid: Int32?, path: String?) {
+        guard !running else { return }          // 投屏中不弹（会盖住画面）
+        guard !stuckRoundDone else { return }   // 本轮已经弹过 / 用户已关
+        stuckRoundDone = true
+        stuckPID = pid
+        stuckPath = path ?? ""
+        stuckPhase = .stuck
+        stuckCleanedByApp = false
+        stuckDetectedAt = Date()
+        stuckRecoveredAt = nil
+        stuckCountdown = 3
+        stuckDialogShown = true
+        NSApp.activate(ignoringOtherApps: true)  // app 在后台 / 最小化时也要抢焦点
+        debugLog("[弹窗] 别人的 server 僵死 → 弹出修复弹窗（pid=\(pid.map(String.init) ?? "无") path=\(path ?? "拿不到")）")
+    }
+
+    /// 用户手动关闭：本轮不再自动弹，只留 1 号卡红色入口常驻可点
+    func closeStuckDialog() {
+        stuckCountdownTimer?.invalidate()
+        stuckCountdownTimer = nil
+        stuckDialogShown = false
+        debugLog("[弹窗] 用户关闭（本轮不再自动弹，1 号卡入口仍可重开）")
+    }
+
+    /// 1 号卡第三行红色入口能不能点（投屏中禁用；已恢复后自然失效）
+    var canOpenStuckDialog: Bool { stuckRoundDone && !running && stuckPhase != .recovered }
+
+    /// 是否处于「别人的 server 僵死」期间（不管弹窗开没开、投不投屏）。
+    /// 1 号卡用它决定：第三行换文案 + 「重新探测」临时变成「尝试恢复」。
+    /// ⚠️ 2026-12-16 用户定：第三行文字太小、不宜加按钮，原来的 `›` 可点入口太难点中，
+    ///    改成**箭头指向右上角按钮**，由按钮来重开弹窗。
+    var isForeignStuck: Bool { stuckRoundDone && stuckPhase != .recovered }
+
+    /// 1 号卡入口：随时重开
+    func reopenStuckDialog() {
+        guard canOpenStuckDialog else { return }
+        stuckDialogShown = true
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// 进程名（路径末段）。拿不到路径 → 「未知程序」（**兜底**，不是固定文案）。
+    /// 路径过长被省略号截掉时，至少这一行还是全的。
+    var stuckProcessName: String {
+        guard !stuckPath.isEmpty else { return "未知程序" }
+        return (stuckPath as NSString).lastPathComponent
+    }
+
+    /// ① 复制 / ③ 执行的同一条命令（按实测进程号给；查不到进程号退回通用命令）
+    var stuckCommand: String {
+        guard let pid = stuckPID else { return "pkill -9 -f fork-server" }
+        return "kill -9 \(pid)"
+    }
+
+    /// ③ 可不可用（没进程号就没得杀 → 标题加「（暂不可用）」、按钮置灰）
+    var canAuthorizedClean: Bool { stuckPID != nil }
+
+    /// ① 复制命令：只写剪贴板，不执行任何东西（不越界）
+    func copyStuckCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(stuckCommand, forType: .string)
+        showToast("已复制")
+        debugLog("[弹窗] 已复制命令：\(stuckCommand)")
+    }
+
+    /// ① 打开终端：**优先新窗口**，新标签兜底；始终**不送任何字符进去**（不预填、不执行）。
+    ///
+    /// ⚠️ 2026-12-16 用户定：原来只 `NSWorkspace.open` —— 终端已在运行时**只是切到前台**，
+    /// 不会新开窗口，用户得自己再 ⌘N / ⌘T。
+    /// 现在按「新窗口 → 新标签 → 只激活现有窗口」逐级降级：
+    ///   1. AppleScript `do script ""` → 新窗口（跑的是**空命令**，等于开一个新 shell，什么都不执行）
+    ///   2. 失败（多半是没给「自动化 / 辅助功能」权限）→ System Events 发 ⌘T → 在现有窗口开新标签
+    ///   3. 还失败 → 保留第 0 步已经激活的现有窗口，至少用户看得见终端
+    /// ⛔ 红线不变：**绝不预填命令、绝不替用户回车**。
+    func openTerminalApp() {
+        // 第 0 步：先让 Terminal 到前台（只是激活 app，不越界）
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+        let newWindow = """
+        tell application "Terminal"
+            activate
+            do script ""
+        end tell
+        """
+        let newTab = """
+        tell application "Terminal" to activate
+        tell application "System Events" to tell process "Terminal" to keystroke "t" using command down
+        """
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let r1 = Shell.run("/usr/bin/osascript", ["-e", newWindow], timeout: 5)
+            if r1.status == 0 {
+                self?.debugLog("[弹窗] 已打开终端新窗口（不预填、不执行）")
+                return
+            }
+            self?.debugLog("[弹窗] 开新窗口失败（status=\(r1.status)）：\(r1.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let r2 = Shell.run("/usr/bin/osascript", ["-e", newTab], timeout: 5)
+            if r2.status == 0 {
+                self?.debugLog("[弹窗] 已打开终端新标签（不预填、不执行）")
+                return
+            }
+            self?.debugLog("[弹窗] 开新标签也失败（status=\(r2.status)）：\(r2.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            DispatchQueue.main.async {
+                self?.append("⚠️ 未能新开终端窗口（可能未授权自动化），已切到现有终端窗口")
+            }
+        }
+    }
+
+    /// 冒泡提示（用户 09:27 定：「复制命令」点完要有反馈）
+    func showToast(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self, self.toast == text else { return }
+            self.toast = nil
+        }
+    }
+
+    /// ③「帮我清理」：用户**当场授权**后 app 代执行一次。
+    /// ⚠️ 不占用「自己的 server 最多 2 次」的额度（healAttempts 不动）；
+    /// ⚠️ 失败不循环重试；⚠️ 授权不落盘、不记忆（勾选框是弹窗里的 @State）。
+    func startAuthorizedClean() {
+        guard stuckPhase == .stuck, let pid = stuckPID else { return }
+        stuckPhase = .cleaning
+        stuckCleanedByApp = true
+        snapshotPickForStuck()                 // 强杀会断设备，先记住选择
+        healing = true                         // 复用现有遮罩 + 全员让路
+        adbServerState = .healing
+        logMuteUntil = Date().addingTimeInterval(40)
+        appendForce("⚠️ 已按授权结束占用进程 \(pid)，正在重启 adb 服务")
+        let known: [(addr: String, sn: String)] = presence.compactMap { key, st in
+            guard !st.lastIP.isEmpty else { return nil }
+            let sn = !st.serial.isEmpty ? st.serial : key
+            return ("\(st.lastIP):5555", sn)
+        }
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            self.healServer(pid: pid, known: known, authorized: true)
+        }
+    }
+
+    /// 服务恢复（① 用户自己清掉 / ③ 代执行成功）→ 头部变绿 + 3 秒倒计时自动关闭
+    /// - Parameter releasedOnly: true = **端口已释放但服务还没起来**（占用进程被结束了）。
+    ///   这在僵死弹窗里就算「僵死已解除」，补做初始化时预热会把服务起起来。
+    ///   ⚠️ 2026-12-16 真机踩坑（win 端）：原来只认「服务活着」，用户自己 taskkill 完端口空着，
+    ///   永远等不到恢复 → **初始化卡死不动**。两端对齐修。
+    private func markStuckRecovered(releasedOnly: Bool = false) {
+        let hadRound = stuckRoundDone
+        stuckRoundDone = false                 // 下一轮僵死可以再弹
+        guard hadRound else { return }         // 本轮没弹过窗（自己的 server 自愈）→ 不出这条
+        appendForce(releasedOnly
+                    ? "✅ adb 服务端口已恢复"
+                    : "✅ adb 服务端口已恢复响应，设备将自动重新连接")
+        guard stuckDialogShown else { return }
+        stuckPhase = .recovered
+        stuckRecoveredAt = Date()
+        stuckCountdown = 3
+        stuckCountdownTimer?.invalidate()
+        stuckCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            guard let self else { return }
+            if self.stuckCountdown > 1 {
+                self.stuckCountdown -= 1
+            } else {
+                t.invalidate()
+                self.stuckCountdownTimer = nil
+                self.stuckDialogShown = false
+                self.debugLog("[弹窗] 恢复后倒计时结束，自动关闭")
+            }
+        }
+    }
+
+    /// ③ 失败：弹窗留着让用户自己关（② 仍可用）
+    private func failAuthorizedClean() {
+        stuckPhase = .failed
+        logMuteUntil = nil
+        appendForce("❗ 结束占用进程后 adb 服务未能恢复，请重启电脑")
+        debugLog("[弹窗] ③ 失败，弹窗保留，等用户自己关")
+    }
+
+    // ── 固定流程前的一次性健康闸门（2026-12-16 用户定） ──
+
+    /// 别人的 server 占着 5037 且不回应时，初始化注定完不成（预热里的 kill/start 都会白等满超时，
+    /// 扫描也读不到设备）—— 所以**先探一次**，不通过就只弹修复弹窗、**不开始预热与扫描**。
+    /// 返回 true = 拦下。
+    /// ⚠️ 只拦「别人的」：自己的 server 不健康**不拦**，预热里的 kill+start 本来就能治好它。
+    private func preflightForeignStuck() -> Bool {
+        guard Self.probeServerHealth(timeout: 1.0) != .alive else { return false }
+        guard let owner = Self.port5037Owner() else { return false }   // 没人占 → 正常冷启动
+        guard owner.path != adbBin else { return false }               // 自己的 → 照旧走预热
+        debugLog("[闸门] 5037 被别人的进程占着且不回应：\(owner.path ?? "路径拿不到")（pid \(owner.pid)）→ 不开始初始化，直接弹修复弹窗")
+        initBlockedByForeign = true
+        notifyStuck(own: false, reason: "初始化前闸门：别人的 server 占着 5037 且不回应",
+                    pid: owner.pid, path: owner.path)
+        main { self.presentStuckDialogIfNeeded(pid: owner.pid, path: owner.path) }
+        return true
+    }
+
+    /// 闸门拦下过、现在服务恢复了 → 补做初始化（等弹窗 3 秒倒计时关完再开始，免得盖着弹窗跑预热）
+    private func resumeInitIfBlocked() {
+        guard initBlockedByForeign else { return }
+        initBlockedByForeign = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) { [weak self] in
+            guard let self else { return }
+            self.debugLog("[闸门] 服务已恢复，补做初始化")
+            self.redetectAll(isInitial: true)
+        }
     }
 
     /// 自动治愈自己的 server（在 adbQueue 里跑，不阻塞界面）。
     ///
     /// 流程：强杀自己的 server → 等端口释放 → 起新 server → 等 USB 重新枚举 → 立即重连设备。
     /// **设备栏全程冻结**（本轮轮询已 return），所以用户看不到中间态，界面完全无感。
-    private func healServer(pid: Int32?, known: [(addr: String, sn: String)]) {
-        debugLog("[自愈] 第 \(healAttempts) 次：强杀自己的 server + 重启")
+    private func healServer(pid: Int32?, known: [(addr: String, sn: String)], authorized: Bool = false) {
+        debugLog(authorized
+                 ? "[弹窗③] 用户当场授权，代执行一次：强杀占用进程 + 重启服务"
+                 : "[自愈] 第 \(healAttempts) 次：强杀自己的 server + 重启")
         // ⚠️ **不能用 `pkill -f "<adb路径>.*server"`**（2026-12-13 实测）：
         // macOS 上这个模式**匹配不到** adb server 进程（实测 pkill 跑完进程还活着），
         // 所以 app 退出时那道 pkill 兜底其实从来没生效过。
@@ -1030,6 +1292,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 debugLog("[自愈] start-server 失败（status=\(r.status)）：\(r.output.prefix(90))，复核确认服务确实没起，放弃自愈")
                 main {
                     self.healing = false
+                    if authorized {
+                        // ③ 失败：弹窗留着让用户自己关（② 仍可用），不循环重试
+                        self.failAuthorizedClean()
+                        return
+                    }
                     // ⚠️ 必须重置再提示：之前出过的提示是「正在恢复」，
                     // 现在情况变成「自愈失败」，不能因为发过一次就静默（用户会看不到任何说明）。
                     self.serverStuckNotified = false
@@ -1064,7 +1331,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             self.serverStuckNotified = false
             self.adbServerState = .ok
             self.healGraceUntil = Date().addingTimeInterval(2)
-            self.appendForce("⚠️ adb server 成功重启，已恢复")
+            // ③（用户授权代执行）的成功提示由 markStuckRecovered 统一出；
+            // 自己的 server 自愈沿用原来那句，一字不动。
+            if !authorized { self.appendForce("⚠️ adb server 成功重启，已恢复") }
+            self.markStuckRecovered()
+            self.resumeInitIfBlocked()
             // ⚠️ **恢复提示一出，静默立刻清零**（2026-12-14 用户定，与 win 对齐）：
             // 恢复后不再静默任何东西 —— 投屏日志、任何 log 都必须直接恢复显示。
             // 恢复后那 2 秒宽限（轮询跳过、设备栏保持上一帧）负责兜住闪屏，不是靠静默。
@@ -1105,7 +1376,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.serverStuckNotified = false
                     self.healAttempts = 0
                     // 1 号卡第三行：服务恢复响应 → 回绿（别人的 server 那种只有走这里才能还原）
-                    main { self.adbServerState = .ok }
+                    main {
+                        self.adbServerState = .ok
+                        self.markStuckRecovered()
+                        self.resumeInitIfBlocked()
+                    }
                     self.debugLog("[健康] adb server 已恢复响应")
                     // ⚠️ **恢复点一**（2026-12-14 用户定）：还原僵死前的选择 + 给一段宽限。
                     // 「别人的 server」那种情况 app 不动手，只有走这里才能还原。
@@ -1120,7 +1395,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 return
             case .notRunning:
                 // 服务没起不算僵死（启动时本来就会起；扫描 / 重新探测流程自己会处理）
-                break
+                // ⚠️ 但「别人的 server 僵死」弹窗期间端口释放 = 占用进程已被结束 → 必须收口。
+                //    原来只认 .alive，用户自己 kill 完端口空着，弹窗一直红着、初始化也卡死。
+                main {
+                    guard !self.healing else { return }   // ③ 正在代执行，收口交给 healServer
+                    guard self.stuckRoundDone || self.initBlockedByForeign else { return }
+                    self.debugLog("[健康] 5037 已释放（占用进程已结束）→ 僵死解除")
+                    self.markStuckRecovered(releasedOnly: true)
+                    self.resumeInitIfBlocked()
+                }
             }
 
             // ⚠️ **读取失败必须跳过本轮，不能当成「没有设备」**（2026-12-14 与 win 对齐）：
@@ -1761,6 +2044,18 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             debugLog("[重新探测] 投屏中，忽略本次请求")
             return
         }
+        // ⚠️ 固定流程之前的**一次性健康闸门**（2026-12-16 用户定）。
+        // 放后台跑，别卡界面；不通过就只弹修复弹窗、不开始预热与扫描。
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            guard !self.healing else { return }
+            guard !self.preflightForeignStuck() else { return }   // 拦下：等恢复后再补做初始化
+            self.main { self.runRedetectFlow(isInitial: isInitial) }
+        }
+    }
+
+    /// 闸门通过后的正式流程（预热 + 扫描）。必须主线程进 —— 预热 UI 状态要同步一次性设好。
+    private func runRedetectFlow(isInitial: Bool) {
         // 预热 UI 状态**同步一次性设好**（在进异步之前）：3.5 秒内界面纹丝不动，绝不改任何 @Published。
         redetecting = true
         devices = []
@@ -2047,6 +2342,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// ⚠️ **自己的 server 绝不出长文案**（2026-12-13 用户定）：长文案是给「别人的 server」
     /// 准备的，那种情况 app 无权动手、才需要用户开终端。
     static let serverStuckOwnGuide = "❗ adb 服务重启失败，请重启本 app 以恢复正常"
+
+    /// 投屏进行中 + 自己的 server 僵死：**没有尝试过重启**（投屏中不自愈），
+    /// 所以不能说「重启失败」。投屏结束后下一轮才会尝试自愈。
+    /// ⚠️ 2026-12-16 用户定：文案必须和实际行为对上。
+    static let serverStuckOwnWhileProjecting = "❗ adb服务端口无响应，投屏结束后将尝试重启服务"
 
     ///
     /// ⚠️ **命令必须按实测到的进程号给**（2026-12-14 用户定，与 win 对齐）：
@@ -3201,7 +3501,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     private func enableTCPIP(usbSerial: String, ip: String, sn: String) {
         let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: Timeout.adbConnect)
-        append("adb tcpip 5555 → \(t.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let tOut = t.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ⚠️ 同 tryAdbConnect：超时的「命令超时（N 秒）：<路径> <参数>」不进界面日志。
+        debugLog("[连接] adb tcpip 5555 → \(tOut)（status=\(t.status)）")
+        if t.status != 124 { append("adb tcpip 5555 → \(tOut)") }
         var opened = false
         for _ in 0..<25 {
             if LocalNetwork.portOpen(ip, 5555, timeoutMS: 800) { opened = true; break }
@@ -3261,7 +3564,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     private func tryAdbConnect(_ addr: String) -> Bool {
         let r = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbConnect)
-        append("adb connect → \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ⚠️ 超时那句是 Shell.run 自己拼的「命令超时（N 秒）：<adb 完整路径> connect <地址>」，
+        //    带整条命令和路径，属于脏代码，**不进界面日志**（2026-12-16 用户定）；原文只留 debug.log。
+        debugLog("[连接] adb connect \(addr) → \(out)（status=\(r.status)）")
+        if r.status != 124 { append("adb connect → \(out)") }
         let list = Self.adbDevices(adbBin)
         return list.contains { $0.serial == addr && $0.online }
     }

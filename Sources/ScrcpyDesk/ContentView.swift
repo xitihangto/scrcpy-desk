@@ -580,6 +580,16 @@ struct ContentView: View {
         // ⚠️ 「已选」胶囊的冒泡**必须画在最后**（最外层）——
         // 画在胶囊身上会被设备栏卡片的圆角裁剪和滚动容器截断。详见 PickedTipLayer。
         .overlay(alignment: .topLeading) { PickedTipLayer() }
+        // 僵死修复弹窗（别人的 server）。⚠️ 必须排在自愈遮罩那个 overlay **之后** —— 后加的在上层，
+        // 否则自愈期间会被遮罩吞掉、点了没反应（win 端同一个坑：.modal z-index 50 < .heal-mask 9999）。
+        .overlay { if model.stuckDialogShown { StuckOverlay(model: model) } }
+        // ⚠️ 「已复制」冒泡**不再画在这里**（2026-12-16 用户定）：改成贴在「复制命令」按钮
+        //    正下方、水平居中、间距 4px —— 见 StuckDialog.swift 里按钮上的 overlay。
+        // 与「快捷操作」互斥（2026-12-16 用户定）：僵死弹窗一出，快捷操作直接关掉，
+        // ⛔ 不做叠加 —— 两层模糊既费资源、也没必要（快捷操作那层不重要）。
+        .onChange(of: model.stuckDialogShown) { _, shown in
+            if shown { showShortcuts = false }
+        }
         .sheet(isPresented: $showShortcuts) {
             ShortcutsSheet(model: model, isPresented: $showShortcuts)
         }
@@ -703,16 +713,23 @@ struct ContentView: View {
                         .foregroundStyle(Color.white.opacity(0.95))
                     Spacer()
                     Button {
-                        model.redetectAll()
+                        // 僵死期间「重新探测」必然失败 → 临时变成「尝试恢复」，点了重开修复弹窗。
+                        // 恢复后自动还原成「重新探测」与原功能（2026-12-16 用户定）。
+                        if model.isForeignStuck { model.reopenStuckDialog() } else { model.redetectAll() }
                     } label: {
                         HStack(spacing: 3) {
+                            // 图标不变（用户只要求改文字 + 红字），两端保持一致
                             Image(systemName: "arrow.clockwise")
-                            Text("重新探测")
+                            Text(model.isForeignStuck ? "尝试恢复" : "重新探测")
                         }
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.vertical, 4)
                             .padding(.horizontal, 8)
-                            .foregroundStyle(Color.black.opacity(0.85))
+                            // 僵死期间用**偏粉的系统红**（macOS systemPink dark 值 #FF375F），
+                            // 不用纯红 —— 用户 2026-12-16 定：红色为主、偏粉。
+                            .foregroundStyle(model.isForeignStuck
+                                             ? Color(red: 1.0, green: 0x37 / 255.0, blue: 0x5F / 255.0)
+                                             : Color.black.opacity(0.85))
                             .background(
                                 LinearGradient(colors: [Color.white.opacity(0.96), Color.white.opacity(0.88)],
                                                startPoint: .top, endPoint: .bottom)
@@ -725,7 +742,8 @@ struct ContentView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.busy || model.scanRunning)
+                    // 投屏中僵死：按钮禁用（沿用 2026-12-16 定的「投屏中不弹窗、不让用户误点掐断画面」）
+                    .disabled(model.busy || model.scanRunning || (model.isForeignStuck && model.running))
                 }
 
                 // ② 系统版本（第二组：0.88）
@@ -737,9 +755,11 @@ struct ContentView: View {
 
                 // ③ adb server 状态：圆点颜色即状态
                 //   绿 = 正常 / 橙黄 = 真自愈中 / 红 = 失去响应（app 修不了，要用户自己处理）
+                // ⚠️ 2026-12-16 用户定：**不再做成可点入口** —— 这一行文字太小、点击目标太难点中，
+                //    也不宜为它加高。改成纯文字提示 + 上箭头，指向右上角的「尝试恢复」按钮。
                 HStack(spacing: 6) {
                     StatusDot(color: adbDotColor)
-                    Text(model.adbServerState.label)
+                    Text(model.isForeignStuck ? "adb server · 无响应，点击按钮解决 ↑" : model.adbServerState.label)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.88))
                         .lineLimit(1)
