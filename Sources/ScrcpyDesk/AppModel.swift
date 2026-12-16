@@ -1171,6 +1171,18 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private func markStuckRecovered(releasedOnly: Bool = false) {
         let hadRound = stuckRoundDone
         stuckRoundDone = false                 // 下一轮僵死可以再弹
+        // ⚠️ **僵死标志必须一起复位**（2026-12-16 用户定，与 win 对齐）：
+        // 原来只有「探到 .alive」那条分支复位 serverStuckNotified，端口释放这条**漏了** ——
+        // 结果 1 号卡红点常驻（读 serverStuckNotified）、但箭头入口和「尝试恢复」已经没了
+        // （读 stuckRoundDone），而且自动重连 / 复活扫描开头都有 `guard !serverStuckNotified`，
+        // 设备永远回不来。
+        // 这里复位是安全的：调用方只有「探到 alive / 探到端口已释放 / healServer 成功」三种，
+        // 都意味着僵死确实解除了；若之后又僵死，下一轮会重新确诊并弹新一轮弹窗。
+        if hadRound {
+            serverStuckNotified = false
+            healAttempts = 0
+            adbServerState = .ok
+        }
         guard hadRound else { return }         // 本轮没弹过窗（自己的 server 自愈）→ 不出这条
         appendForce(releasedOnly
                     ? "✅ adb 服务端口已恢复"
@@ -1227,6 +1239,25 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard let self else { return }
             self.debugLog("[闸门] 服务已恢复，补做初始化")
             self.redetectAll(isInitial: true)
+        }
+    }
+
+    /// 端口已释放、但**不需要补做初始化**时（僵死发生在初始化完成之后，
+    /// `initBlockedByForeign` = false），没有任何流程会去起 adb server —— 5037 会一直空着，
+    /// 设备栏永远回不来。2026-12-16 用户定：这里补一次 `start-server`。
+    ///
+    /// ⚠️ 只起服务，**不杀任何进程**（占用进程已经不在了）；失败只写 debug.log，不弹任何东西。
+    /// ⚠️ 只在「刚收口」那一轮调用一次：收口后 `stuckRoundDone` / `initBlockedByForeign`
+    ///    都已置 false，下一轮轮询不会再进这个分支，所以不会每 2 秒重复起服务。
+    private func ensureServerAfterRelease() {
+        adbQueue.async { [weak self] in
+            guard let self else { return }
+            let r = Shell.run(self.adbBin, ["start-server"], timeout: 12)
+            if r.status != 0 {
+                self.debugLog("[健康] 端口释放后补起 adb server 失败（status=\(r.status)）：\(r.output.prefix(90))")
+            } else {
+                self.debugLog("[健康] 端口释放后已补起 adb server")
+            }
         }
     }
 
@@ -1390,8 +1421,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     guard !self.healing else { return }   // ③ 正在代执行，收口交给 healServer
                     guard self.stuckRoundDone || self.initBlockedByForeign else { return }
                     self.debugLog("[健康] 5037 已释放（占用进程已结束）→ 僵死解除")
+                    let blocked = self.initBlockedByForeign
                     self.markStuckRecovered(releasedOnly: true)
                     self.resumeInitIfBlocked()
+                    // ⚠️ 初始化已完成（没被闸门拦下过）时 resumeInitIfBlocked 什么都不做，
+                    //    没有任何人会去起 adb server → 5037 一直空着、设备栏永远回不来。
+                    //    2026-12-16 用户定：这种情况补一次 start-server（只起服务，不杀进程）。
+                    if !blocked { self.ensureServerAfterRelease() }
                 }
             }
 
