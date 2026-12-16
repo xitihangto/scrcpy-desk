@@ -4982,6 +4982,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         proc.start(Tools.scrcpy, args)
         running = true
         hint = "投屏启动中…"
+        // ⚠️ 2026-12-17 分析 + 实测：scrcpy 5.0.1（SDL3）不会在父 app 仍处于 active 时
+        //    把自己窗口抢到前台（3.3.3 的 SDL2 会），所以窗口会停在 ScrcpyDesk 后面；
+        //    跟日志框 append 无关（纯窗口父进程不更新任何日志也一样挡在后面）。
+        //    实测对比两种做法：
+        //      A. 外部 NSRunningApplication.activate 强行提窗 → 有“被强制拉前”的体感（不稳妥）；
+        //      B. 父 app 主动让出激活（NSApp.deactivate）→ 约 0.13s 后 scrcpy 自己接管前台，
+        //         无中间焦点乱跳，也不需要我们碰别的进程。
+        //    采用 B：只在发起投屏时让出一次焦点，不持续操作窗口。
+        DispatchQueue.main.async { NSApp.deactivate() }
     }
 
     /// 从 scrcpy 输出里只提取对用户有用的一条信息，其余一律丢弃。
