@@ -4914,7 +4914,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         proc.onLine = { [weak self] line in
             guard let self else { return }
             let target = self.targetDevice
-            let knownSt = target.flatMap { m in self.presence[m.serial] ?? self.presence.values.first(where: { $0.serial == m.serial }) }
+            // ⚠️ presence 的 key 是 SN，无线目标的 serial 是 ip:port —— 必须走 deviceKey（内部查 serialAlias）
+            //    否则无线投屏查不到名字，会退化成 scrcpy 原文「[HUAWEI] HUAWEI ABR-AL00」（2026-12-16 修）
+            let knownSt = target.flatMap { m in self.presence[self.deviceKey(m)] ?? self.presence.values.first(where: { $0.serial == m.serial }) }
             let pn: String = {
                 guard let st = knownSt else { return "" }
                 return composeDisplayName(brand: st.brand, model: st.model,
