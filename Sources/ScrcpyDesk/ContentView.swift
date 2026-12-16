@@ -1058,9 +1058,9 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    bullet("局域网探测 + mDNS，没连也能认出是哪台")
-                    bullet("品牌型号、画质参数、上次 IP 自动记住")
-                    bullet("USB 插线自动打开无线通道，拔线后照常投")
+                    bullet("局域网探测，设备在线状态实时更新")
+                    bullet("品牌型号、画质参数、信息齐全")
+                    bullet("USB插线主动探测，有线无线投屏均可选")
                 }
                 .padding(.top, 1)
             }
