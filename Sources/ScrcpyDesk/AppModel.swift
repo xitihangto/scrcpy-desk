@@ -1980,7 +1980,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard wirelessDevices.isEmpty else { return }      // 无线已经连着就不折腾
         guard usb.serial != autoDetectedUSB else { return }
         autoDetectedUSB = usb.serial
-        append("🔌 检测到 USB 设备 \(usb.serial)，自动探测 IP…")
+        // 日志不在这里打：要先过「手机 WiFi 开着且已连上路由器」的判据（在 detectAndRecordIP 里），
+        // 没连 WiFi 时根本不探测、也不出界面日志（2026-12-17 用户定）。
         detectAndRecordIP()
     }
 
@@ -3159,12 +3160,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             return
         }
         busy = true
-        append("开始探测 \(usb.serial) 的 IP …")
 
         adbQueue.async { [weak self] in
             guard let self else { return }
             // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
             guard !self.healing else { return }
+            // ⚠️ 无线判断三要素（与设备上屏 / checkUSBWifi 同一判据）：
+            //   ① 手机开着 WiFi 且 ② WiFi 已连上路由器 —— 不满足就根本不去探测 IP、
+            //   不比网段、也不打任何日志（2026-12-17 用户定：手机没开 WiFi 时连 IP 都没有）。
+            //   ③ 与本机同一局域网由下面的网段比对负责。
+            guard self.wifiConnected(serial: usb.serial) else {
+                self.main { self.busy = false }
+                return
+            }
+            self.main {
+                self.append("🔌 检测到 USB 设备 \(usb.serial)，自动探测 IP…")
+                self.append("开始探测 \(usb.serial) 的 IP …")
+            }
             let ip = self.fetchWlanIP(serial: usb.serial)
             guard !ip.isEmpty else {
                 self.main {
@@ -3425,9 +3437,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if st.probed { continue }         // 这一轮已经试过了
 
             // 先确认手机"真的连上了 WiFi"（纯流量的 wlan0 会有运营商内网地址，不能拿 IP 判断）
-            let status = Shell.run(adbBin, ["-s", d.serial, "shell", "cmd wifi status"],
-                                   timeout: Timeout.adbProbe).output
-            guard status.contains("Wifi is enabled"), status.contains("Wifi is connected to") else {
+            guard wifiConnected(serial: d.serial) else {
                 debugLog("[USB检测] \(d.serial) 未连接 WiFi，放过")
                 continue
             }
@@ -3492,6 +3502,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return true
     }
 
+    /// 只读 wlan0 的 IPv4。
+    /// ⛔ 不再用 `ip route` 兜底：手机没连 WiFi 时它会返回蜂窝网的 src 地址（运营商内网 10.x），
+    ///    被当成 Wi-Fi IP 拿去比网段，就会冒出「手机 10.x 与 Mac 不在同一网段」这种假日志。
     private func fetchWlanIP(serial: String) -> String {
         let r = Shell.run(adbBin, ["-s", serial, "shell", "ip -f inet addr show wlan0"], timeout: Timeout.adbDevices)
         for line in r.output.split(separator: "\n") {
@@ -3500,9 +3513,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let addr = t.dropFirst(5).split(separator: " ").first.map(String.init) ?? ""
             return addr.split(separator: "/").first.map(String.init) ?? ""
         }
-        let r2 = Shell.run(adbBin, ["-s", serial, "shell", "ip route"], timeout: Timeout.adbDevices)
-        let fields = r2.output.split(separator: " ").map(String.init)
-        if let i = fields.firstIndex(of: "src"), i + 1 < fields.count { return fields[i + 1] }
         return ""
     }
 
