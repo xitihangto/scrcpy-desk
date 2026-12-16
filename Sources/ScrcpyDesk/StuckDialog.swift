@@ -38,21 +38,29 @@ struct StuckOverlay: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 factBar
+                subLine
                 columns
-                footer
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
+                // 2026-12-16 用户定：面板底色改成**完全不透明**。
+                // ⚠️ 原来 0.94 透明度 —— 面板自己的投影（y 向下偏移）是画在面板**底下**的，
+                //    6% 的透明会把那圈暗影透进面板内部，而内部的白胶囊 / 小胶囊 / 按钮是纯白，
+                //    一对比就变成「浅色元素下面压着一圈黑晕」，越靠下越黑（投影是向下偏的）。
+                //    改成不透明后，投影只留在面板外圈，内部不再有暗底。
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(red: 0.984, green: 0.984, blue: 0.996).opacity(0.94))
+                    .fill(Color(red: 0.984, green: 0.984, blue: 0.996))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
             )
-            .shadow(color: Color.black.opacity(0.28), radius: 24, x: 0, y: 18)
+            // 2026-12-16 用户定：投影晕染太重、晕得太远 → 半径与偏移都收短。
+            // （原来 radius 24 / y 18 / 28% —— 整张弹窗外圈一大圈灰晕，胶囊和卡片的边缘都被糊住。）
+            // 21:48 再收一档：向下偏移 6 → 3px（用户要「距离 3px」），半径 10 → 8，浓度 20% → 16%。
+            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 3)
             .padding(.horizontal, 34)     // 四周留白：父窗口模糊可见
             .padding(.vertical, 32)
         }
@@ -74,11 +82,6 @@ struct StuckOverlay: View {
                 Text(titleText)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ink)
-                Text(recovered
-                     ? "设备会自动连回来，不用重开本 app。"
-                     : "三种办法。从左到右，本 app 介入得越来越深 —— 最右边是唯一会替你动手的一档。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink2)
             }
             Spacer(minLength: 12)
             // 2026-12-16 用户定：关闭按钮上方的时间文案（检测于 / 已恢复于）全部去掉，位置让给按钮。
@@ -97,6 +100,17 @@ struct StuckOverlay: View {
     // 2026-12-16 用户定：原来的 timeLabel（「检测于 HH:mm」/「已恢复于 HH:mm」）整条去掉 ——
     // 关闭按钮上方不留任何文案，位置让给按钮。stuckDetectedAt / stuckRecoveredAt 仍留着，
     // 只进 debug.log，不进界面。
+
+    // MARK: 副标题（2026-12-16 用户定：与「占用者胶囊」**上下换位** —— 胶囊在上、这行在下；
+    //        整行加粗；第一个句号之前改成「共3种方法，任选其中1种。」）
+
+    private var subLine: some View {
+        Text(recovered
+             ? "设备会自动连回来，不用重开本 app。"
+             : "共3种方法，任选其中1种。从左到右，本 app 介入得越来越深 —— 最右边是唯一会替你动手的一档。")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(ink2)
+    }
 
     // MARK: 事实条（横跨三列）
 
@@ -273,9 +287,7 @@ struct StuckOverlay: View {
                     .buttonStyle(StuckButton())
                     .disabled(actionsDisabled)
                 }
-                Text("app 只是帮你把命令摆好、把终端打开 —— 按不按回车由你决定。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink3)
+                cardNote("app 只是帮你把命令摆好、把终端打开 —— 按不按回车由你决定。")
             }
         }
     }
@@ -315,9 +327,9 @@ struct StuckOverlay: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(ink3.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     )
-                Text("这一档人人都会，代价全在「没存盘的东西」上。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink3)
+                // 2026-12-16 用户定：换成用户视角的两行文案（原来那句是开发者视角 + 口语化），
+                // 长度自然折成两行 —— 与 ③ 的说明行等高，三张卡底部的圆角矩形底边才能对齐。
+                cardNote("重启会关闭所有正在运行的程序，未保存的文档、表格和编辑中的内容都会丢失，请先保存。")
             }
         }
     }
@@ -387,7 +399,7 @@ struct StuckOverlay: View {
 
                 if usable {
                     Toggle(isOn: $agreed) {
-                        Text("我已了解代价，同意结束上面那个进程")
+                        Text("我已了解代价，同意结束上述进程")
                             .font(.system(size: 13))
                             .foregroundStyle(ink)
                     }
@@ -418,9 +430,7 @@ struct StuckOverlay: View {
                 .buttonStyle(StuckCleanButton(mode: cleanMode))
                 .disabled(!usable || !agreed || actionsDisabled || failed)
 
-                Text(healNote)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink3)
+                cardNote(healNote)
             }
         }
         .opacity(usable ? 1 : 0.55)
@@ -462,20 +472,22 @@ struct StuckOverlay: View {
     }
 
     // MARK: 底部
-
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Text("服务一恢复，设备会自动连回来，不用重开本 app。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ink2)
-            Spacer(minLength: 0)
-            Text("关掉这个弹窗后，点 1 号卡右上角的「尝试恢复」可以随时再打开它。")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ink2)
-        }
-    }
+    //
+    // 2026-12-16 用户定：底部那两行说明**整条删除**，位置腾出来（不留空占位）。
+    // 原来的 footer 视图已随之删掉。
 
     // MARK: 零件
+
+    /// 三张卡底部的说明行。
+    /// **统一预留两行高度**（2026-12-16 用户定）：三张卡底部的圆角矩形
+    /// （① 按钮行 / ② 虚线占位块 / ③ 按钮）要底边对齐，而它们下面都跟着这一行说明 ——
+    /// 说明行高度不一致，矩形底边就错开。`reservesSpace` 让一行文案也占两行的高度。
+    private func cardNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(ink3)
+            .lineLimit(2, reservesSpace: true)
+    }
 
     private func cardShell<Content: View>(badge: String, badgeColor: Color, title: String,
                                           titleExtra: String = "", sub: String,
