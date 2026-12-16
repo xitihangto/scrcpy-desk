@@ -304,6 +304,12 @@ final class AppModel: ObservableObject {
     @Published var stuckCountdown = 3
     /// 本轮僵死是否已经弹过 / 已被用户关掉 —— 防频繁弹起（服务恢复后才重置）
     private var stuckRoundDone = false
+    /// 端口释放后补起 adb server 失败、已把僵死标志还原过一次（与 win 对齐）。
+    /// ⚠️ 必须有这道闸：还原会把 `stuckRoundDone` 重新置真，下一轮轮询探到端口还是空的
+    ///    就会**再收口一次 → 再补起 → 再失败 → 再还原**，变成每 2 秒一圈的死循环。
+    ///    置真后本轮不再自动收口；服务若被别的 adb 客户端拉起来，探到 alive 照常复位；
+    ///    新一轮僵死弹窗时也会清掉。
+    private var stuckReleaseGaveUp = false
     /// 初始化前的闸门拦下过（别人的 server 占着 5037 且不回应）→ 恢复后要补做初始化
     private var initBlockedByForeign = false
     private var stuckCountdownTimer: Timer?
@@ -1039,6 +1045,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard !running else { return }          // 投屏中不弹（会盖住画面）
         guard !stuckRoundDone else { return }   // 本轮已经弹过 / 用户已关
         stuckRoundDone = true
+        stuckReleaseGaveUp = false              // 新一轮僵死：允许再次收口
         stuckPID = pid
         stuckPath = path ?? ""
         stuckPhase = .stuck
@@ -1244,20 +1251,57 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 端口已释放、但**不需要补做初始化**时（僵死发生在初始化完成之后，
     /// `initBlockedByForeign` = false），没有任何流程会去起 adb server —— 5037 会一直空着，
-    /// 设备栏永远回不来。2026-12-16 用户定：这里补一次 `start-server`。
+    /// 设备栏永远回不来。2026-12-16 用户定：这里补 `start-server`。
     ///
-    /// ⚠️ 只起服务，**不杀任何进程**（占用进程已经不在了）；失败只写 debug.log，不弹任何东西。
-    /// ⚠️ 只在「刚收口」那一轮调用一次：收口后 `stuckRoundDone` / `initBlockedByForeign`
-    ///    都已置 false，下一轮轮询不会再进这个分支，所以不会每 2 秒重复起服务。
+    /// ⚠️ 2026-12-16 真机踩坑（必须回退，与 win 对齐）：第一版「只起一次、失败只写日志」是错的 ——
+    ///    start-server 失败时收口已经把僵死标志复位了，结果 1 号卡**绿点骗人**、弹窗也没了、
+    ///    设备栏空着，永远没人再管。
+    ///    所以现在：重试 3 次；每次先看端口是不是又被**别人**占了（是就不越界，直接回退）；
+    ///    全部失败 → `revertStuckAfterRelease` 把状态如实还原成僵死。
+    ///
+    /// ⚠️ 只起服务，**不杀任何进程**。
+    /// ⚠️ 只在「刚收口」那一轮调用一次：收口后两个标志都已置 false，下一轮不会再进这个分支。
     private func ensureServerAfterRelease() {
         adbQueue.async { [weak self] in
             guard let self else { return }
-            let r = Shell.run(self.adbBin, ["start-server"], timeout: 12)
-            if r.status != 0 {
-                self.debugLog("[健康] 端口释放后补起 adb server 失败（status=\(r.status)）：\(r.output.prefix(90))")
-            } else {
-                self.debugLog("[健康] 端口释放后已补起 adb server")
+            for i in 1...3 {
+                Thread.sleep(forTimeInterval: 1)   // 让端口状态稳定一下，别和轮询的 adb 命令抢
+                // 端口又被别人的进程占了 → 不越界碰它，直接回退状态
+                if let owner = Self.port5037Owner(), owner.path != self.adbBin {
+                    self.debugLog("[健康] 端口释放后补起 adb server：5037 又被别人的进程占了（pid \(owner.pid) path=\(owner.path ?? "拿不到")）→ 不越界，状态回退为僵死")
+                    self.revertStuckAfterRelease()
+                    return
+                }
+                let r = Shell.run(self.adbBin, ["start-server"], timeout: 12)
+                if r.status != 0 {
+                    self.debugLog("[健康] 端口释放后补起 adb server 第 \(i) 次失败（status=\(r.status)）：\(r.output.prefix(90))")
+                    continue
+                }
+                self.debugLog("[健康] 端口释放后已补起 adb server（第 \(i) 次成功）")
+                return
             }
+            self.debugLog("[健康] 端口释放后补起 adb server 三次都失败 → 状态回退为僵死")
+            self.revertStuckAfterRelease()
+        }
+    }
+
+    /// 补起服务失败 → 把收口时复位的僵死标志**如实还原**（与 win 对齐）。
+    ///
+    /// 收口（`markStuckRecovered`）已经复位了 `serverStuckNotified` / `stuckRoundDone`，
+    /// 如果服务最终没起来，界面会停在「绿点 + 无设备 + 弹窗打不开」这种骗人的状态。
+    /// 这里还原成僵死态：1 号卡红点回来、箭头入口和「尝试恢复」按钮回来。
+    ///
+    /// ⚠️ 只还原标志，**不弹窗**。
+    /// ⚠️ `stuckReleaseGaveUp` 置真后本轮不再自动收口 —— 否则会「收口 → 补起 → 失败 → 还原」
+    ///    每 2 秒循环一圈。服务若被别的 adb 客户端拉起来，探到 alive 照常复位。
+    private func revertStuckAfterRelease() {
+        main {
+            self.serverStuckNotified = true
+            self.stuckRoundDone = true
+            self.stuckPhase = .stuck
+            self.adbServerState = .stuck
+            self.stuckReleaseGaveUp = true
+            self.debugLog("[健康] 服务没起来：僵死标志已还原（1 号卡恢复红色入口，可点「尝试恢复」重开弹窗）")
         }
     }
 
@@ -1392,9 +1436,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 平时零感知：一次本地连接、一问一答几个字节。
             switch Self.probeServerHealth(timeout: 1.0) {
             case .alive:
-                if self.serverStuckNotified || self.healAttempts > 0 {
+                if self.serverStuckNotified || self.healAttempts > 0 || self.stuckReleaseGaveUp {
                     self.serverStuckNotified = false
                     self.healAttempts = 0
+                    self.stuckReleaseGaveUp = false
                     // 1 号卡第三行：服务恢复响应 → 回绿（别人的 server 那种只有走这里才能还原）
                     main {
                         self.adbServerState = .ok
@@ -1419,6 +1464,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 //    原来只认 .alive，用户自己 kill 完端口空着，弹窗一直红着、初始化也卡死。
                 main {
                     guard !self.healing else { return }   // ③ 正在代执行，收口交给 healServer
+                    // gaveUp：补起服务已失败过一次并还原了僵死标志，本轮**不再自动收口**
+                    //（否则会「收口 → 补起 → 失败 → 还原」每 2 秒循环一圈）。
+                    guard !self.stuckReleaseGaveUp else { return }
                     guard self.stuckRoundDone || self.initBlockedByForeign else { return }
                     self.debugLog("[健康] 5037 已释放（占用进程已结束）→ 僵死解除")
                     let blocked = self.initBlockedByForeign
