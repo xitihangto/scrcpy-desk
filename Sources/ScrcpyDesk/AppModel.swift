@@ -379,7 +379,6 @@ final class AppModel: ObservableObject {
 
     private var scrcpyProc: StreamingProcess?
     private var watchTimer: Timer?
-    private var autoDetectedUSB = ""
     /// adb server 僵死的提示已经发过了（避免每 2 秒刷一次屏）。服务恢复后重置，
     /// 下次再僵死还能再提示。
     private var serverStuckNotified = false
@@ -691,7 +690,6 @@ final class AppModel: ObservableObject {
                 self.record = nil
                 self.userSelectedSerial = ""
                 self.targetSerial = ""
-                self.autoDetectedUSB = ""
                 self.wiredFallback = false
                 try? FileManager.default.removeItem(at: Paths.deviceFile)
             }
@@ -1569,7 +1567,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 设备只支持一种投屏方式时，把 2 号卡开关自动拨到那一档
                 self.syncLinkMode()
                 self.updateHint()
-                self.autoUSBIfNeeded()
             }
         }
     }
@@ -1967,22 +1964,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // ⛔ 同上：只进隐式日志，不写界面日志区（2026-12-15 用户定，两端一致）。
         debugLog("[USB诊断] \(sn) 线还在总线上，但 adb 里看不到这台 USB 设备")
         main { self.refresh() }
-    }
-
-    private func autoUSBIfNeeded() {
-        guard !autoPaused else { return }
-        // 投屏期间插线也不自动切：adb tcpip 会让手机上 adbd 重启，现有投屏立即断
-        guard !demo, !busy, !scanRunning, !running else { return }
-        guard let usb = usbDevice else {
-            autoDetectedUSB = ""
-            return
-        }
-        guard wirelessDevices.isEmpty else { return }      // 无线已经连着就不折腾
-        guard usb.serial != autoDetectedUSB else { return }
-        autoDetectedUSB = usb.serial
-        // 日志不在这里打：要先过「手机 WiFi 开着且已连上路由器」的判据（在 detectAndRecordIP 里），
-        // 没连 WiFi 时根本不探测、也不出界面日志（2026-12-17 用户定）。
-        detectAndRecordIP()
     }
 
     // MARK: 演示模式
@@ -3149,64 +3130,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     // MARK: USB 探测
 
-    func detectAndRecordIP() {
-        autoPaused = false
-        guard !demo, ready else {
-            if demo { append("🧪 DEMO：插线探测在演示里不执行（本机无 USB 设备）") }
-            return
-        }
-        guard let usb = usbDevice else {
-            hint = "没看到 USB 设备，请插线并允许调试"
-            return
-        }
-        busy = true
-
-        adbQueue.async { [weak self] in
-            guard let self else { return }
-            // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
-            guard !self.healing else { return }
-            // ⚠️ 无线判断三要素（与设备上屏 / checkUSBWifi 同一判据）：
-            //   ① 手机开着 WiFi 且 ② WiFi 已连上路由器 —— 不满足就根本不去探测 IP、
-            //   不比网段、也不打任何日志（2026-12-17 用户定：手机没开 WiFi 时连 IP 都没有）。
-            //   ③ 与本机同一局域网由下面的网段比对负责。
-            //   三要素全满足才记日志、上屏；过程日志一概不往界面打。
-            guard self.wifiConnected(serial: usb.serial) else {
-                self.main { self.busy = false }
-                return
-            }
-            // ⚠️ 2026-12-17 用户定：三要素（WiFi 已连接 + 同一网段）没全满足时
-            //    **不记日志、不上屏**，直接安静返回，界面保持 USB 有线状态。
-            let ip = self.fetchWlanIP(serial: usb.serial)
-            guard !ip.isEmpty else {
-                self.main { self.busy = false }
-                return
-            }
-            // 手机连了 Wi-Fi 但和 Mac 不在同一网段（热点 / 访客网络 / 手机走流量）→ 安静走有线
-            if let my = LocalNetwork.primaryIPv4(),
-               let mine = LocalNetwork.subnetPrefix(of: my),
-               let theirs = LocalNetwork.subnetPrefix(of: ip),
-               mine != theirs {
-                self.main { self.busy = false }
-                return
-            }
-            let meta = self.fetchMeta(serial: usb.serial)
-            let rec = DeviceRecord(ip: ip, port: 5555, model: meta.model)
-            // ⚠️ 固化「无线地址 → SN」必须**当场**生效（2026-12-14 修）：
-            //    切无线之后轮询马上会看到无线地址；没有这条映射，
-            //    同一台设备就会裂成两条记录 —— 序列号那条被判离线、
-            //    地址那条是全新的空记录，名字退化成型号代号（ABR-AL00）。
-            //    这是合法途径：SN 是刚从这台设备读到的，不是由 IP 反查。
-            self.pinAlias(sn: meta.sn, addr: "\(ip):5555")
-            self.main {
-                self.record = rec
-                self.saveRecord(rec)
-                self.rememberMeta(meta, serial: usb.serial, ip: ip)
-            }
-            let shown = meta.market.isEmpty ? "\(meta.brand) \(meta.model)" : meta.market
-            self.enableTCPIP(usbSerial: usb.serial, ip: ip, sn: meta.sn, name: shown)
-        }
-    }
-
     /// 判掉线前对 USB 总线做一次**当场复核**。
     ///
     /// ⚠️ 2026-12-14 22:45:01 实测踩到：手机重新枚举 USB 的那一瞬间，设备会短暂**从总线上也消失**，
@@ -3459,8 +3382,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //    代码照样 pinAlias + markWifiOnline，界面记「切换到无线」，
             //    下一轮轮询发现无线根本不在 → 报「无线连接断开」→ 清 probed → 又 tcpip
             //    又把 adbd 重启一遍 …… 每 4 秒一轮死循环（见 2026-12-17 00:29 日志）。
-            //    改为：照 enableTCPIP 的做法先等 5555 端口真正就绪，再 connect 并核对结果，
+            //    改为：先等 5555 端口真正就绪，再 connect 并核对结果，
             //    确认无线地址已在 adb 里在线才算切成功；失败只报失败、不改在线状态。
+            // ⚠️ 2026-12-17 用户定（与 win 对齐）：mac 这里只保留这一条自动探测路径。
+            //    原先轮询主线程更新界面后还会再触发一套「自动 USB 探测」，
+            //    两条路径不共享 probed/busy 状态，同一台设备会被 tcpip 两遍，
+            //    界面出现「已切到无线 ×2 → 无线连接失败 ×2」的成对刷屏。
             var opened = false
             for _ in 0..<25 {
                 if LocalNetwork.portOpen(ip, port, timeoutMS: 800) { opened = true; break }
@@ -3591,45 +3518,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private func fetchProp(serial: String, key: String) -> String {
         Shell.run(adbBin, ["-s", serial, "shell", "getprop", key], timeout: Timeout.adbDevices)
             .output.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func enableTCPIP(usbSerial: String, ip: String, sn: String, name: String) {
-        let t = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "5555"], timeout: Timeout.adbConnect)
-        let tOut = t.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        // ⚠️ 过程细节只进 debug.log，界面日志只留一条结果（2026-12-17 用户定）
-        debugLog("[连接] adb tcpip 5555 → \(tOut)（status=\(t.status)）")
-        var opened = false
-        for _ in 0..<25 {
-            if LocalNetwork.portOpen(ip, 5555, timeoutMS: 800) { opened = true; break }
-            Thread.sleep(forTimeInterval: 0.4)
-        }
-        debugLog(opened ? "[连接] 端口 5555 已就绪" : "[连接] 端口 5555 等待超时，仍尝试连接")
-        let ok = tryAdbConnect("\(ip):5555")
-        let sn = sn.isEmpty ? usbSerial : sn
-        if ok {
-            // 映射当场固化（不等主线程），否则下一轮轮询会先用地址当身份建一条空记录
-            pinAlias(sn: sn, addr: "\(ip):5555")
-            main {
-                self.wiredFallback = false
-                self.wiredReason = ""
-                self.hint = "已切到无线 \(ip)，可以拔线了"
-                // 无线连上了：把这台标成「有无线 + 在线」，并合并掉可能已经裂出来的地址记录。
-                // （2026-12-14 修：切无线时手机上调试服务会重启一次，轮询可能抢先建了地址记录）
-                self.markWifiOnline(sn: sn, addr: "\(ip):5555")
-                self.append("📶 \(name) 已切到无线：\(ip)")
-                self.busy = false
-                self.refresh()
-            }
-        } else {
-            main {
-                self.wiredFallback = true
-                self.wiredReason = "无线连接 \(ip) 失败"
-                self.hint = "无线连接失败 → 投屏将走 USB 有线"
-                self.append("⚠️ \(name) 无线连接失败（\(ip)），继续用 USB 有线")
-                self.busy = false
-                self.refresh()
-            }
-        }
     }
 
     /// 无线链路连上后：把总参数里这台设备标成「有无线 + 在线」，
@@ -3793,7 +3681,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         invalidateStuckPick("重置 App")
         targetSerial = ""
         userSelectedSerial = ""
-        autoDetectedUSB = ""
         devices = []
         presence.removeAll()     // 总状态同步清空
         rowOrder.removeAll()     // 行序记忆也归零（重置 = 从零开始）
