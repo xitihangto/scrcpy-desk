@@ -12,8 +12,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${SCRCPY_VERSION:-5.0.1}"
-# adb 保持 36.0.0（3.3.3 自带）；5.0.1 的 scrcpy 与它实测兼容，不要跟着升。
-ADB_VERSION="${ADB_VERSION:-3.3.3}"
+# 2026-12-18 用户定：改用官方包自带的 adb（5.0.1 → adb 37.0.1），与 scrcpy 同包同构建。
+# 官方发布包本来就自带 adb，不再单独去 3.3.3 包拉旧版 36.0.0。
 ARCH="arm64"
 MODE="local"
 SRC_DIR=""
@@ -60,23 +60,14 @@ fetch_one() {
     tar -xzf "$tmp/s.tar.gz" -C "$tmp"
     local src="$tmp/scrcpy-macos-$suffix-v$VERSION"
     mkdir -p "$dest"
-    for f in scrcpy scrcpy-server disconnected.png; do
+    # scrcpy 与 adb 都取自同一个官方包（官方配对版本，不混用别的版本）
+    for f in scrcpy adb scrcpy-server disconnected.png; do
       [ -f "$src/$f" ] || { echo "缺少 $src/$f"; exit 1; }
       cp -f "$src/$f" "$dest/"
     done
     [ -f "$src/icon.png" ] && cp -f "$src/icon.png" "$dest/" || true
-
-    # adb 单独取 3.3.3 包里的那一个（保持 36.0.0）
-    local adb_url="https://github.com/Genymobile/scrcpy/releases/download/v$ADB_VERSION/scrcpy-macos-$suffix-v$ADB_VERSION.tar.gz"
-    echo "下载 $adb_url"
-    curl -L --fail -o "$tmp/a.tar.gz" "$adb_url"
-    mkdir -p "$tmp/adb"
-    tar -xzf "$tmp/a.tar.gz" -C "$tmp/adb"
-    local adb_src="$tmp/adb/scrcpy-macos-$suffix-v$ADB_VERSION/adb"
-    [ -f "$adb_src" ] || { echo "缺少 $adb_src"; exit 1; }
-    cp -f "$adb_src" "$dest/adb"
     chmod 755 "$dest/scrcpy" "$dest/adb" "$dest/scrcpy-server"
-    echo "✅ $(basename "$dest"): scrcpy $VERSION + adb $ADB_VERSION"
+    echo "✅ $(basename "$dest"): scrcpy ${VERSION}（含官方自带 adb）"
     rm -rf "$tmp"
     return
   fi
