@@ -715,7 +715,7 @@ struct ContentView: View {
                     Button {
                         // 僵死期间「重新探测」必然失败 → 临时变成「尝试恢复」，点了重开修复弹窗。
                         // 恢复后自动还原成「重新探测」与原功能（2026-12-16 用户定）。
-                        if model.isForeignStuck { model.reopenStuckDialog() } else { model.redetectAll() }
+                        if model.isForeignStuck { model.reopenStuckDialog() } else { model.runDetect() }
                     } label: {
                         HStack(spacing: 3) {
                             // 图标不变（用户只要求改文字 + 红字），两端保持一致

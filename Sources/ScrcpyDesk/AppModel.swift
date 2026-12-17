@@ -360,7 +360,7 @@ final class AppModel: ObservableObject {
     /// true = 初始化预热阶段（固定 3.5 秒）：界面只显示"正在预热，请稍后" + 满格占位进度条，
     /// 不参与总参数、不显示设备。预热结束（进入扫描）时置 false。
     // 初始 true：app 一起来界面就是"正在预热 + 满格橙色条"，不会先空 1 秒再变。
-    // 非初始化的重新探测会在 redetectAll 里立刻置 false。
+    // 非初始化的重新探测会在 runDetect 里立刻置 false。
     @Published var warmingUp = true
     @Published var targetSerial = ""          // 投屏目标（多设备时用）
     @Published var userSelectedSerial = ""    // 用户手点选定的设备，空 = 还没选
@@ -497,7 +497,7 @@ final class AppModel: ObservableObject {
     ///   不再白等 connect 超时，也不会把重新探测堵在串行 adbQueue 后面；
     /// · `reconnectInFlight`（key 带 epoch）：同一地址同时只排一条 connect，
     ///   避免 2 秒轮询 × 3 秒超时把队列越堆越长；
-    /// · `redetectRequested`：点下到 `runRedetectFlow` 接管之间，禁止再排新的自动重连。
+    /// · `redetectRequested`：点下到 `runDetectFlow` 接管之间，禁止再排新的自动重连。
     private let reconnectGateLock = NSLock()
     private var reconnectEpoch = 0
     private var reconnectInFlight = Set<String>()
@@ -726,21 +726,11 @@ final class AppModel: ObservableObject {
             guard !self.healing else { return }
             let v = Tools.scrcpyVersion()
             self.main { self.version = v }
-            // 初始化只做「清记录」+「启动 adb server」这两件重新探测不做的事，
-            // 其余全部交给 redetectAll —— 避免两套逻辑各写一遍。
-            self.main {
-                // 记录文件只应该在"多设备选择"时起作用，单设备时一概不看
-                self.record = nil
-                self.userSelectedSerial = ""
-                self.targetSerial = ""
-                self.wiredFallback = false
-                try? FileManager.default.removeItem(at: Paths.deviceFile)
-            }
-            // kill/start 统一由 redetectAll 的预热阶段负责（避免重复做两次）
-            // 从这里开始 == 用户点了一次「重新探测」
+            // 初始化的清记录、清选择、启动 server 等专属步骤统一收在 runDetect(initial: true) 里，
+            // 与用户点「重新探测」共用同一套总流程（避免两头维护）。
             self.main {
                 self.booted = true
-                self.redetectAll(isInitial: true)
+                self.runDetect(initial: true)
             }
         }
         startWatching()
@@ -1310,7 +1300,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) { [weak self] in
             guard let self else { return }
             self.debugLog("[闸门] 服务已恢复，补做初始化")
-            self.redetectAll(isInitial: true)
+            self.runDetect(initial: true)
         }
     }
 
@@ -2153,11 +2143,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         adbQueue.async { [weak self] in self?.performRefresh() }
     }
 
-    /// 1 号卡片的「重新探测」= 三合一总探测：
-    /// 刷新 adb 设备列表（含 USB 总线探测）+ 强制扫描局域网，相当于不重启 App 的重新初始化。
-    func redetectAll(isInitial: Bool = false) {
+    /// 初始化与「重新探测」的唯一总流程入口（2026-12-17 用户定：不许两头各写一套）。
+    ///
+    /// 顺序：公共守卫 → （仅初始化）清记录 → 作废旧自动重连 → 公共健康闸门 →
+    /// `runDetectFlow(initial:)`（公共状态重置 + 初始化预热/重新探测准备 + 共同收尾）。
+    /// 差异只能通过 `initial` 分支表达；任何修复都要同时检查初始化与重新探测两条触发路径。
+    func runDetect(initial: Bool = false) {
         // 初始化时 app 还没起来，不可能处于自愈中；只拦用户点的「重新探测」
-        if !isInitial, blockedByHealing() { return }
+        if !initial, blockedByHealing() { return }
 
         guard !demo, ready else { return }
         // 投屏期间不做重新探测：本方法会先清空 devices / presence，
@@ -2167,6 +2160,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             append("⚠️ 投屏中不能重新探测，先点「停止投屏」")
             debugLog("[重新探测] 投屏中，忽略本次请求")
             return
+        }
+        if initial {
+            // 初始化专属：清上次记录/选择/记录文件（重新探测保留记录用于对齐当前在线无线地址）。
+            // 记录文件只应该在"多设备选择"时起作用，单设备时一概不看。
+            record = nil
+            userSelectedSerial = ""
+            targetSerial = ""
+            wiredFallback = false
+            try? FileManager.default.removeItem(at: Paths.deviceFile)
         }
         // 用户点了重新探测：立刻作废所有尚未执行的自动重连任务并停止再排程，
         // 不再指望旧设备自己连回来（2026-12-17 用户定）。
@@ -2184,13 +2186,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             self.main {
                 self.endRedetectRequest()
-                self.runRedetectFlow(isInitial: isInitial)
+                self.runDetectFlow(initial: initial)
             }
         }
     }
 
-    /// 闸门通过后的正式流程（预热 + 扫描）。必须主线程进 —— 预热 UI 状态要同步一次性设好。
-    private func runRedetectFlow(isInitial: Bool) {
+    /// `runDetect` 的异步后续（与入口同属一条总流程）。必须主线程进 —— 预热 UI 状态要同步一次性设好。
+    private func runDetectFlow(initial isInitial: Bool) {
         // 预热 UI 状态**同步一次性设好**（在进异步之前）：3.5 秒内界面纹丝不动，绝不改任何 @Published。
         redetecting = true
         devices = []
@@ -4324,7 +4326,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowLogPrev = []             // 探测阶段视作设备栏 0 行：基线归零
         // 清空之前先留个底：这一轮「扫到端口但读不到 SN」的地址不能因此从设备栏消失，
         // 否则电视这类 adb 时好时坏的设备会反复消失 / 出现（与 Windows 端 scanLAN 同构）。
-        // 只在 presence 非空时留 —— redetectAll 已经清空并留过一份，
+        // 只在 presence 非空时留 —— runDetect 已经清空并留过一份，
         // 这时再赋一次会把那份底覆盖成空表。
         if !presence.isEmpty {
             prevPresence = presence
@@ -4555,7 +4557,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 把「扫到端口、但这一轮读不到 SN」的地址，按上一轮的总参数恢复成**离线记录**
     /// （与 Windows 端 `restoreUnreachablePresence` 同构）。
     ///
-    /// 为什么需要：`startScan` / `redetectAll` 开头会清空 presence / serialAlias（重新探测 = 从零开始）。
+    /// 为什么需要：`startScan` / `runDetect` 开头会清空 presence / serialAlias（重新探测 = 从零开始）。
     /// 设备 adb 时好时坏时（电视/盒子很常见：connect 成功但 getprop 返回空），识别阶段会把它
     /// 判成 unreachable → 这一轮既不进 presence、也不进 verified。之后轮询的 C 规则
     /// （`isKnownSerial`）会把它当「未认识的新设备」丢掉 → 设备栏里这一行直接消失，
@@ -4920,6 +4922,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         booted = true
         let ready = discovered.filter { $0.verified }
 
+        var pendingLog: String? = nil
         // 关键：设备列表、1号卡/2号卡文案、探测态解除，全部放进**同一次主线程更新**里。
         // 分开写会出现「卡片文案已经变了、设备栏还是空的」这种错位。
         func applyAndFinish() {
@@ -4954,6 +4957,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.busy = false
                     // 探测阶段已结束、设备栏同一帧提交：按 0→N 行差异输出「列表加入」
                     self.syncDeviceRowLogs()
+                    if let l = pendingLog { self.appendForce(l) }
                 }
             } else {
                 main {
@@ -4961,6 +4965,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.identifying = false
                     self.busy = false
                     self.syncDeviceRowLogs()
+                    if let l = pendingLog { self.appendForce(l) }
                 }
             }
         }
@@ -4975,6 +4980,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 永远是 true，界面卡在"探测中"再也不动。
                 pendingHint = "未检测到设备，插线或点「重新探测」"
                 scanPhase = "没发现设备"
+                pendingLog = "😐 暂未探测到设备"
                 applyAndFinish()
                 return
             }
