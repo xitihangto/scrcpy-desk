@@ -492,6 +492,47 @@ final class AppModel: ObservableObject {
         ].prefix(fakeUSBCount))
     }
     private let adbQueue = DispatchQueue(label: "scrcpy.adb", qos: .userInitiated)
+    /// 自动重连闸门（2026-12-17 用户定）：
+    /// · `reconnectEpoch`：每次点「重新探测」递增，队列里已排队的旧重连任务看到代次不符直接退出，
+    ///   不再白等 connect 超时，也不会把重新探测堵在串行 adbQueue 后面；
+    /// · `reconnectInFlight`（key 带 epoch）：同一地址同时只排一条 connect，
+    ///   避免 2 秒轮询 × 3 秒超时把队列越堆越长；
+    /// · `redetectRequested`：点下到 `runRedetectFlow` 接管之间，禁止再排新的自动重连。
+    private let reconnectGateLock = NSLock()
+    private var reconnectEpoch = 0
+    private var reconnectInFlight = Set<String>()
+    private var redetectRequested = false
+
+    private func currentReconnectEpoch() -> Int {
+        reconnectGateLock.lock(); defer { reconnectGateLock.unlock() }
+        return reconnectEpoch
+    }
+
+    private func reconnectEpochValid(_ epoch: Int) -> Bool {
+        reconnectGateLock.lock(); defer { reconnectGateLock.unlock() }
+        return reconnectEpoch == epoch
+    }
+
+    private func isRedetectRequested() -> Bool {
+        reconnectGateLock.lock(); defer { reconnectGateLock.unlock() }
+        return redetectRequested
+    }
+
+    /// 用户点了「重新探测」：旧设备不再指望自动重连回来，已排队的重连任务立即作废。
+    private func beginRedetectRequest() {
+        reconnectGateLock.lock()
+        redetectRequested = true
+        reconnectEpoch += 1
+        reconnectInFlight.removeAll()
+        reconnectGateLock.unlock()
+    }
+
+    private func endRedetectRequest() {
+        reconnectGateLock.lock()
+        redetectRequested = false
+        reconnectGateLock.unlock()
+    }
+
     /// serial → 真实 SN 的稳定映射：一旦写入就不再变，避免合并 key 在 IP 和 SN 之间反复横跳
     private var serialAlias: [String: String] = [:]
     /// 重新探测/扫描**清空 presence 之前**留下的底：这一轮「扫到端口但读不到 SN」的地址，
@@ -603,11 +644,10 @@ final class AppModel: ObservableObject {
                 if !ip.isEmpty { ipByKey[key] = ip }
             }
         }
-        debugLog("[seedPresence] 输入 list=\(list.map { "\($0.serial):\($0.state)" }.joined(separator: ",")) 已报过=\(announcedKeys.sorted().joined(separator: ","))")
+        debugLog("[seedPresence] 输入 list=\(list.map { "\($0.serial):\($0.state)" }.joined(separator: ","))")
         var seen = Set<String>()
         for key in usbKeys.union(wifiKeys) {
             seen.insert(key)
-            let isNew = !announcedKeys.contains(key)   // 只看"这一轮报过没"，与 presence 是否存在无关
             var st = presence[key] ?? DevicePresence()
             st.hasUSB = usbKeys.contains(key)
             st.hasWifi = wifiKeys.contains(key)
@@ -623,14 +663,7 @@ final class AppModel: ObservableObject {
                 st.name = displayName(for: d)
             }
             presence[key] = st
-            debugLog("[seedPresence] key=\(key) isNew=\(isNew) hasUSB=\(st.hasUSB) hasWifi=\(st.hasWifi) name=\(st.name)")
-            // 新出现的设备立刻打"列表加入"日志（不依赖后续轮询的变化检测）
-            if isNew {
-                announcedKeys.insert(key)
-                // 日志**不在这里发**：必须和设备栏出现同时，否则会出现
-                // "日志已经说加入、界面还在识别阶段"的错位。收集起来，收尾同一帧再发。
-                pendingJoinLogs.append((key, st.isTV))
-            }
+            debugLog("[seedPresence] key=\(key) hasUSB=\(st.hasUSB) hasWifi=\(st.hasWifi) name=\(st.name)")
         }
         for key in presence.keys where !seen.contains(key) {
             presence.removeValue(forKey: key)
@@ -644,11 +677,9 @@ final class AppModel: ObservableObject {
     private var lastRowCount = 0
     /// 设备栏刚上屏后的宽限期截止时间：这段时间内不判"掉线"（adb 还没稳定下来）
     private var dropGraceUntil: Date = .distantPast
-    /// 本轮已经打过「列表加入已识别设备」的设备 key（避免同一轮重复报，
-    /// 也避免"识别过程抢先写 presence"导致漏报）
-    private var announcedKeys: Set<String> = []
-    /// 待发的「列表加入已识别设备」日志（key, 是否电视）。收尾时和设备栏同一帧输出。
-    private var pendingJoinLogs: [(String, Bool)] = []
+    /// 设备栏上屏变化日志基线：上一帧实际提交给界面的设备行快照。
+    /// 日志统一由 syncDeviceRowLogs() 在同一帧比较上一帧/本帧产生。
+    private var rowLogPrev: [RowLogSnap] = []
     /// 本轮扫描已确认的 USB 设备（serial 本身就是 SN）。
     /// USB 连接与否在扫描开始前就已确定，所以和 WiFi 候选一起在上屏那一帧出现，
     /// 不再等上屏后的第一轮轮询补 —— 否则界面的有线标记会晚 1~2 秒才冒出来。
@@ -754,6 +785,8 @@ final class AppModel: ObservableObject {
     private func retryOfflineWireless() {
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
+        // 用户已经点了「重新探测」：不指望旧设备自动回来，期间不再排新的重连任务。
+        guard !isRedetectRequested() else { return }
         // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：自愈自己会连，
         // 这里再连一次就是和它抢 5037（adb 客户端还会顺手起 server）。
         guard !healing else { return }
@@ -770,15 +803,31 @@ final class AppModel: ObservableObject {
             return ("\(st.lastIP):5555", sn)
         }
         guard !targets.isEmpty else { return }
+        let epoch = currentReconnectEpoch()
         for t in targets {
             let addr = t.addr
             let expectedSN = t.sn
+            // 同一地址已有在途 connect：本轮不再重复排队（防止 2s 轮询 × 3s 超时堆积）。
+            let inflightKey = "\(epoch)|\(addr)"
+            reconnectGateLock.lock()
+            let alreadyQueued = reconnectInFlight.contains(inflightKey)
+            if !alreadyQueued { reconnectInFlight.insert(inflightKey) }
+            reconnectGateLock.unlock()
+            if alreadyQueued { continue }
             debugLog("[自动重连] 尝试 \(addr)（期望 SN \(expectedSN)）")
             adbQueue.async { [weak self] in
                 guard let self else { return }
+                defer {
+                    self.reconnectGateLock.lock()
+                    self.reconnectInFlight.remove(inflightKey)
+                    self.reconnectGateLock.unlock()
+                }
+                // 已点重新探测（代次变了）：队列里的旧任务直接作废，不跑任何 adb 命令。
+                guard self.reconnectEpochValid(epoch) else { return }
                 // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
                 guard !self.healing else { return }
                 let r = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+                guard self.reconnectEpochValid(epoch) else { return }
                 let out = r.output.lowercased()
                 guard out.contains("connected to"), !out.contains("failed") else {
                     self.debugLog("[自动重连] \(addr) 失败")
@@ -786,6 +835,7 @@ final class AppModel: ObservableObject {
                 }
                 // 连上了先核对 SN：对不上说明这个 IP 已经归别的设备，必须忽略它
                 let meta = self.fetchMeta(serial: addr)
+                guard self.reconnectEpochValid(epoch) else { return }
                 let got = meta.sn
                 // 读不到 SN（getprop 失败 / 属性缺失 / adb 抽风）时**不核对**：
                 // 这时既不能说「核对通过」，更不能当成「IP 换了一台设备」去删映射 + 断开
@@ -807,7 +857,10 @@ final class AppModel: ObservableObject {
                 //    不能再干等下一轮轮询 —— 原来"下一轮轮询会认出来"的前提
                 //    在「地址→SN 没固化」时不成立，结果是每秒重连一次空转。
                 //    顺便固化映射 + 合并掉可能裂出来的地址记录。
-                self.main { self.markWifiOnline(sn: got, addr: addr) }
+                self.main {
+                    guard self.reconnectEpochValid(epoch) else { return }
+                    self.markWifiOnline(sn: got, addr: addr)
+                }
             }
         }
     }
@@ -1557,13 +1610,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 //    否则会先闪一个退化的型号代号（ABR-AL00）、识别完再变成真名字（HUAWEI P50）。
                 self.identifyOnline(list)
                 self.releasePendingIdentify(list)
-                let after = list.map { "\($0.serial):\($0.state)" }
                 let shown = list.filter { !self.pendingIdentify.contains(self.deviceKey($0)) }
                 self.devices = self.keepRowOrder(self.withHandshakingPlaceholders(shown))
                 self.logRowSnapshot()
-                if self.running && after.isEmpty {
-                    self.append("⚠️ 投屏中 adb 设备列表变空（USB 也掉了）—— 此时不是 app 主动断开")
-                }
                 if ProcessInfo.processInfo.arguments.contains("--measure") {
                     let sig = "\(list.count)/\(self.mergedDevices.count)"
                     if sig != self.lastMeasureSig {
@@ -1584,6 +1633,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 刚进入「离线待确认」时，立刻把后台自动重连提上来跑一次（不阻塞本轮轮询）：
                 // 若无线能在下一轮确认前连回来，设备栏就能平稳保持在线、不闪离线。
                 if needsPendingReconnect { self.retryOfflineWireless() }
+                // 设备栏上屏变化日志：只在提交设备栏的同一帧按行差异输出
+                self.syncDeviceRowLogs()
             }
         }
     }
@@ -2117,13 +2168,24 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             debugLog("[重新探测] 投屏中，忽略本次请求")
             return
         }
+        // 用户点了重新探测：立刻作废所有尚未执行的自动重连任务并停止再排程，
+        // 不再指望旧设备自己连回来（2026-12-17 用户定）。
+        beginRedetectRequest()
         // ⚠️ 固定流程之前的**一次性健康闸门**（2026-12-16 用户定）。
         // 放后台跑，别卡界面；不通过就只弹修复弹窗、不开始预热与扫描。
-        adbQueue.async { [weak self] in
+        // ⚠️ 不走 adbQueue：队列里即使有一条正在执行的 connect 超时，也不能把重新探测堵在后面；
+        //    闸门只做本地 socket 探测 + lsof，不碰 adb CLI。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            guard !self.healing else { return }
-            guard !self.preflightForeignStuck() else { return }   // 拦下：等恢复后再补做初始化
-            self.main { self.runRedetectFlow(isInitial: isInitial) }
+            guard !self.healing else { self.endRedetectRequest(); return }
+            guard !self.preflightForeignStuck() else {   // 拦下：等恢复后再补做初始化
+                self.endRedetectRequest()
+                return
+            }
+            self.main {
+                self.endRedetectRequest()
+                self.runRedetectFlow(isInitial: isInitial)
+            }
         }
     }
 
@@ -2148,7 +2210,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 行序记忆表一并清空：重新探测 = 一切重来，按新一轮上屏顺序重新排
         rowOrder.removeAll()
         rowOrderNext = 0
-        announcedKeys.removeAll()
+        rowLogPrev = []               // 探测阶段视作设备栏 0 行：基线归零
         snVerifiedAddrs.removeAll()   // 新一轮探测：已核对过的地址重新核对
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：重新探测 = 给设备一次重新来过的机会
         snMissStreak.removeAll()      // 连 SN 都读不到的连续失败计数也归零，同上
@@ -2258,6 +2320,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if !onlineWireless.isEmpty { self.wakeHint = false; self.wakeHintText = "" }
             self.reconcileUserPick()
             self.updateHint()
+            if !self.redetecting { self.syncDeviceRowLogs() }
         }
         main { self.booted = true; self.updateHint() }
     }
@@ -2543,10 +2606,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             pendingIdentify.remove(key)
             guard let st = presence[key] else { continue }
             let n = nameFor(serial: key, fallback: st.name)
-            let isTV = st.isTV
-            let icon = isTV ? "🖥" : "📱"
-            let kind = isTV ? "电视/盒子" : "手机/平板"
-            append("\(icon) 列表加入已识别设备（\(kind)）：\(n)")
             debugLog("[上屏] \(key) 识别完成，放行上屏：\(n)（品牌「\(st.brand)」市场名「\(st.market)」）")
         }
     }
@@ -2565,6 +2624,148 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard sig != lastRowSignature else { return }
         lastRowSignature = sig
         debugLog("[设备栏] \(rows.count) 行：\(sig.isEmpty ? "(空)" : sig)")
+    }
+
+    // MARK: - 设备栏上屏变化日志（总原则 14.2）
+
+    /// 设备栏「上一帧实际画出来的一行」的日志判据快照。
+    private struct RowLogSnap {
+        let key: String
+        let title: String
+        let isTV: Bool
+        let online: Bool
+        let usb: Bool
+        let wifi: Bool
+        let ip: String
+    }
+
+    private func looksLikeIPv4(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        for p in parts {
+            guard !p.isEmpty, p.count <= 3, p.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let n = Int(p), n >= 0, n <= 255 else { return false }
+        }
+        return true
+    }
+
+    /// 取该行上屏无线地址对应的 IP（仅 IPv4，不带端口）；取不到再回落总参数 LastIP。
+    private func rowIPForLog(_ row: MergedDevice) -> String {
+        guard let w = row.wireless else { return "" }
+        if let host = w.serial.split(separator: ":", maxSplits: 1).first.map(String.init),
+           looksLikeIPv4(host) {
+            return host
+        }
+        if let ip = presence[row.key]?.lastIP, looksLikeIPv4(ip) { return ip }
+        if let st = presence.values.first(where: { !$0.serial.isEmpty && $0.serial == row.key }),
+           looksLikeIPv4(st.lastIP) { return st.lastIP }
+        return ""
+    }
+
+    private func rowWiFiConnLine(_ base: String, _ ip: String) -> String {
+        ip.isEmpty ? base : base + "：IP " + ip
+    }
+
+    private func newRowLogLine(_ c: RowLogSnap) -> String {
+        let icon = c.isTV ? "🖥" : "📱"
+        let kind = c.isTV ? "电视/盒子" : "手机/平板"
+        var line = "\(icon) 列表加入已识别设备（\(kind)）：\(c.title)"
+        guard c.online else { return line + "，当前离线" }
+        let conn: String
+        if c.usb && c.wifi {
+            conn = "USB+Wi-Fi"
+        } else if c.usb {
+            conn = "USB"
+        } else if c.wifi {
+            conn = "Wi-Fi"
+        } else {
+            return line + "，当前离线"
+        }
+        line += "，连接方式：\(conn)"
+        if c.wifi && !c.ip.isEmpty { line += "，IP地址：\(c.ip)" }
+        return line
+    }
+
+    /// 在 UI 提交设备栏的同一帧比较「上一帧设备栏 vs 本帧设备栏」，差异直接 append 显式日志。
+    /// 只认上屏行差异，与后台 presence / pending / 握手 / 探测过程完全切断。
+    /// 必须在主线程调用（appendForce 同步写入 @Published log，与 @Published devices 同帧）。
+    private func syncDeviceRowLogs() {
+        // 扫描 / 补满 / 识别 / 重新探测 / 预热阶段：设备栏视作 0 行，只重置基线不产日志
+        if scanRunning || redetecting || identifying || progressFilling || warmingUp {
+            rowLogPrev = []
+            return
+        }
+        let rows = mergedDevices
+        var curr: [RowLogSnap] = []
+        var seen = Set<String>()
+        for r in rows {
+            guard !r.key.isEmpty, !seen.contains(r.key) else { continue }
+            seen.insert(r.key)
+            let d = r.primary
+            let usb = r.usb != nil
+            let wifi = r.wireless != nil
+            let online = usb || wifi
+            let ip = (online && wifi) ? rowIPForLog(r) : ""
+            curr.append(RowLogSnap(key: r.key,
+                                   title: displayName(for: d),
+                                   isTV: r.isTV,
+                                   online: online,
+                                   usb: online && usb,
+                                   wifi: online && wifi,
+                                   ip: ip))
+        }
+        var prevByKey: [String: RowLogSnap] = [:]
+        for p in rowLogPrev { prevByKey[p.key] = p }
+
+        var lines: [String] = []
+        for c in curr {
+            guard let p = prevByKey[c.key] else {
+                lines.append(newRowLogLine(c))
+                continue
+            }
+            let name = c.title.isEmpty ? p.title : c.title
+            if !p.online && !c.online { continue }
+            if p.online && !c.online {
+                lines.append("检测到 \(name) 已离线")
+                continue
+            }
+            if !p.online && c.online {
+                if c.usb && c.wifi {
+                    var base = "检测到 \(name) 已上线：USB + Wi-Fi"
+                    if !c.ip.isEmpty { base += "（IP \(c.ip)）" }
+                    lines.append(base)
+                } else if c.usb {
+                    lines.append("检测到 \(name) 的 USB 已连接")
+                } else if c.wifi {
+                    lines.append(rowWiFiConnLine("检测到 \(name) 的 Wi-Fi 已连接", c.ip))
+                }
+                continue
+            }
+            // 前后都在线：按链路集合变化归并成一条（同一帧只出一行）
+            let addedUSB = c.usb && !p.usb
+            let removedUSB = p.usb && !c.usb
+            let addedWifi = c.wifi && !p.wifi
+            let removedWifi = p.wifi && !c.wifi
+            if addedUSB && !addedWifi && !removedUSB && !removedWifi {
+                lines.append("检测到 \(name) 的 USB 已连接")
+            } else if addedWifi && !addedUSB && !removedUSB && !removedWifi {
+                lines.append(rowWiFiConnLine("检测到 \(name) 的 Wi-Fi 已连接", c.ip))
+            } else if removedUSB && !removedWifi && !addedUSB && !addedWifi {
+                lines.append("检测到 \(name) 的 USB 已断开")
+            } else if removedWifi && !removedUSB && !addedUSB && !addedWifi {
+                lines.append("检测到 \(name) 的 Wi-Fi 已断开")
+            } else if removedUSB && addedWifi && !removedWifi && !addedUSB {
+                lines.append(rowWiFiConnLine("检测到 \(name) 的 USB 已断开，Wi-Fi 已连接", c.ip))
+            } else if removedWifi && addedUSB && !removedUSB && !addedWifi {
+                lines.append("检测到 \(name) 的 Wi-Fi 已断开，USB 已连接")
+            }
+        }
+        // 正常阶段设备栏只增不减；兜底处理极端情况下整行消失（按上一帧顺序补发离线）
+        for p in rowLogPrev where !seen.contains(p.key) {
+            if p.online { lines.append("检测到 \(p.title) 已离线") }
+        }
+        rowLogPrev = curr
+        for l in lines { appendForce(l) }
     }
 
     /// 把 USB / 无线按设备号合并，顺序按首次出现
@@ -3483,41 +3684,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             lastRowCount = rowNow
         }
 
-        // ③ 与上一轮比对，统一在这里发"发现 / 掉线 / 切有线"的提示
-        //    （不再依赖 self.devices 的时序，presence 自己就是唯一依据）
-        for (key, old) in oldPresence {
-            guard let now = presence[key] else {
-                // 同一台设备可能换过 key（旧 ip:port → 新 SN）。只要它的 SN
-                // 在 presence 里仍以别的 key 在线，就不是掉线，别误报。
-                if !old.serial.isEmpty,
-                   presence.values.contains(where: { $0.serial == old.serial && $0.isOnline }) {
-                    continue
-                }
-                let n = self.nameFor(serial: key, fallback: old.name)
-                main { self.append("📴 \(n) 掉线了") }
-                continue
-            }
-            if old.hasWifi && !now.hasWifi && now.hasUSB {
-                let n = self.nameFor(serial: key, fallback: now.name)
-                main { self.append("📴 \(n) 的无线连接断开，已切换为 USB 有线连接") }
-            }
-            // 双在线时拔掉 USB：无线还在，只是少了一条链路。
-            // 现在 USB 断开必须连续两轮确认（且总线单次复核不在）才会走到这里，
-            // 本周期不再重复查总线，避免同一轮里出现多次复核。
-            if old.hasUSB && !now.hasUSB && now.hasWifi {
-                let n = self.nameFor(serial: key, fallback: now.name)
-                main { self.append("🔌 \(n) 的 USB 已断开，已切换为无线连接") }
-            }
-        }
-        for (key, now) in presence where oldPresence[key] == nil {
-            // 待识别的设备先不报「列表加入」—— 等识别完、名字拿全了再和设备行同一帧一起出
-            if pendingIdentify.contains(key) { continue }
-            let n = self.nameFor(serial: key, fallback: now.name)
-            let isTV = self.presence[key]?.isTV ?? false
-            let icon = isTV ? "🖥" : "📱"
-            let kind = isTV ? "电视/盒子" : "手机/平板"
-            main { self.append("\(icon) 列表加入已识别设备（\(kind)）：\(n)") }
-        }
+        // 设备栏变化日志不在这里生成：统一由 syncDeviceRowLogs() 在设备栏提交的同一帧
+        // 按上一帧/本帧行差异输出（总原则 14.2），与后台 presence 状态完全切断。
 
         // ③ 探测：只要这台设备有 USB、且没有绿字、且这一轮没探测过 → 去试它的 WiFi
         for d in list where d.isUSB && d.online {
@@ -3605,7 +3773,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 pinAlias(sn: sn, addr: addr)
                 main {
                     self.markWifiOnline(sn: sn, addr: addr)
-                    self.append("📶 \(name) 已切到无线：\(ip)")
+                    // 可见日志不在这里打：设备栏行变化后由 syncDeviceRowLogs 同帧输出
                 }
             } else {
                 // ⚠️ 2026-12-17 修：探测失败不能把 probed 永久锁死（否则 hasWifi 从未 true、
@@ -3625,9 +3793,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 latest.probeBlockedUntil = Date().addingTimeInterval(delay)
                 presence[key] = latest
                 debugLog("[USB检测] connect \(addr) 失败，保持 USB 有线；\(Int(delay))s 后重试（连续失败 \(latest.probeFailCount) 次）")
-                if latest.probeFailCount == 1 {
-                    main { self.append("⚠️ \(name) 无线连接失败（\(ip)），继续用 USB 有线") }
-                }
+                // 探测失败告警只进 debug.log，不进显式日志（显式日志只认设备栏上屏变化）
             }
             // ⛔ 不要在这里额外 self.refresh()：它会再向 adbQueue 排一次 performRefresh，
             //    用原始 adb 列表直接覆盖 devices（绕过两拍占位）。WiFi 探测里的 adb tcpip
@@ -3908,6 +4074,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         userSelectedSerial = ""
         devices = []
         presence.removeAll()     // 总状态同步清空
+        rowLogPrev = []          // 设备栏变化日志基线归零：重置清屏不算离线
         rowOrder.removeAll()     // 行序记忆也归零（重置 = 从零开始）
         rowOrderNext = 0
         prevPresence = [:]       // 上一轮的底也归零（重置 = 从零开始，不能再恢复出旧行）
@@ -4139,7 +4306,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let prefixes = LocalNetwork.scanPrefixes(recordIP: record?.ip)
         guard !prefixes.isEmpty else {
             hint = "只找到虚拟网卡，请连上 Wi-Fi"
-            append("❌ 没有可扫描的真实局域网网卡（虚拟网卡已全部忽略）")
+            debugLog("[扫描] 没有可扫描的真实局域网网卡（虚拟网卡已全部忽略）")
             booted = true
             return
         }
@@ -4154,6 +4321,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         progressLocked = false
         redetecting = true          // 任何扫描期间：不 prune、不显示缓存设备（与「重新探测」一致）
         devices = []                // 先清空，扫完再列
+        rowLogPrev = []             // 探测阶段视作设备栏 0 行：基线归零
         // 清空之前先留个底：这一轮「扫到端口但读不到 SN」的地址不能因此从设备栏消失，
         // 否则电视这类 adb 时好时坏的设备会反复消失 / 出现（与 Windows 端 scanLAN 同构）。
         // 只在 presence 非空时留 —— redetectAll 已经清空并留过一份，
@@ -4207,13 +4375,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         kickShownTicker(epoch: epoch)
         busy = true
         append(reason ?? "开始探测局域网 \(port) 端口")
-        append("🌐 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
+        debugLog("[扫描] 网段：\(prefixes.map { $0.label }.joined(separator: "、"))")
         if LocalNetwork.allowVirtualNIC {
-            append("⚠️ 测试模式：已放行虚拟网卡（正式使用请去掉 --allow-virtual-nic）")
+            debugLog("[扫描] 测试模式：已放行虚拟网卡（正式使用请去掉 --allow-virtual-nic）")
         }
         let skipped = LocalNetwork.skippedVirtualInterfaces()
         if !skipped.isEmpty {
-            append("🚫 已忽略虚拟网卡：\(skipped.joined(separator: "、"))")
+            debugLog("[扫描] 已忽略虚拟网卡：\(skipped.joined(separator: "、"))")
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -4780,24 +4948,19 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     }
                     // 上屏后给 adb 2 秒宽限期，这段时间内不判掉线（避免刚上屏就误报）
                     self.dropGraceUntil = Date().addingTimeInterval(2.0)
-                    // 设备栏上屏的**同一帧**才输出「列表加入已识别设备」，保证 UI 与日志同步
-                    for (key, isTV) in self.pendingJoinLogs {
-                        let n = self.nameFor(serial: key, fallback: key)
-                        let icon = isTV ? "🖥" : "📱"
-                        let kind = isTV ? "电视/盒子" : "手机/平板"
-                        self.append("\(icon) 列表加入已识别设备（\(kind)）：\(n)")
-                    }
-                    self.pendingJoinLogs.removeAll()
                     if let h = pendingHint { self.hint = h }
                     self.redetecting = false
                     self.identifying = false
                     self.busy = false
+                    // 探测阶段已结束、设备栏同一帧提交：按 0→N 行差异输出「列表加入」
+                    self.syncDeviceRowLogs()
                 }
             } else {
                 main {
                     if let h = pendingHint { self.hint = h }
                     self.identifying = false
                     self.busy = false
+                    self.syncDeviceRowLogs()
                 }
             }
         }
@@ -4821,7 +4984,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             wakeHintText = t.hint
             pendingHint = t.hint
             scanPhase = t.phase
-            append(t.tip)
+            debugLog("[扫描] \(t.tip)")
             applyAndFinish()
             return
         }
@@ -4830,7 +4993,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let t = unreachableTexts(for: pendingUnreachable)
             wakeHint = true
             wakeHintText = t.hint
-            append(t.tip)
+            debugLog("[扫描] \(t.tip)")
         }
         if ready.count == 1 && !force {
             select(ready[0])
