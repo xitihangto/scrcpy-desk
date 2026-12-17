@@ -816,13 +816,15 @@ final class AppModel: ObservableObject {
                 guard self.reconnectEpochValid(epoch) else { return }
                 // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
                 guard !self.healing else { return }
-                let r = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbProbe)
                 guard self.reconnectEpochValid(epoch) else { return }
-                let out = r.output.lowercased()
-                guard out.contains("connected to"), !out.contains("failed") else {
+                guard self.connectAdbVerified(addr, timeout: Timeout.adbProbe,
+                                              tag: "[自动重连]",
+                                              stillValid: { self.reconnectEpochValid(epoch) }) else {
+                    guard self.reconnectEpochValid(epoch) else { return }
                     self.debugLog("[自动重连] \(addr) 失败")
                     return
                 }
+                guard self.reconnectEpochValid(epoch) else { return }
                 // 连上了先核对 SN：对不上说明这个 IP 已经归别的设备，必须忽略它
                 let meta = self.fetchMeta(serial: addr)
                 guard self.reconnectEpochValid(epoch) else { return }
@@ -1920,11 +1922,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         for dev in stale {
             _ = Shell.run(adbBin, ["disconnect", dev.serial], timeout: 5)
         }
-        // 聚合成一条，别一个 IP 一条刷屏（僵尸网段可能残留几十上百条）
+        // 清理属于后台维护，只进 debug.log，不占设备栏显式日志（总原则 14.2）
         if stale.count == 1 {
-            append("🧹 已断开失效的 adb 连接：\(displayAddr(stale[0].serial))")
+            debugLog("🧹 已断开失效的 adb 连接：\(displayAddr(stale[0].serial))")
         } else {
-            append("🧹 已断开 \(stale.count) 条失效的 adb 连接")
+            debugLog("🧹 已断开 \(stale.count) 条失效的 adb 连接")
         }
         // 总原则 1：这里在轮询周期内，禁止再 refresh() 走 performRefresh 直接覆盖 devices
         // （会绕过 presence + 占位 / 两拍保护）。断开的僵尸条目下一轮轮询自然反映即可。
@@ -3387,7 +3389,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 跑出来的"掉线 / 切换"提示都是错的（固定流程：扫描阶段只报进度，不报设备状态）。
         // 扫描 / 识别 / 重新探测期间、以及上屏后的宽限期内，**整个检测都不做** ——
         // 既省掉无意义的计算，也避免旧状态被提前改写（否则 2 秒后第一轮仍会误报掉线）。
-        guard !running, !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return false }
+        // ⚠️ 投屏期间不再整段跳过：presence 两拍确认必须照常运行（与未投屏时同一总原则），
+        //    只有会破坏投屏链路的主动操作（下面是 ③ 的 adb tcpip）才跳过。
+        guard !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return false }
         guard Date() >= dropGraceUntil else {
             debugLog("[USB状态] 上屏宽限期内，跳过本轮检测")
             return false
@@ -3689,6 +3693,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 设备栏变化日志不在这里生成：统一由 syncDeviceRowLogs() 在设备栏提交的同一帧
         // 按上一帧/本帧行差异输出（总原则 14.2），与后台 presence 状态完全切断。
 
+        // ⚠️ 投屏期间到这为止：①/② 的只读状态观察与两拍确认已照常完成，
+        //    但 ③ 会 adb tcpip 重启手机 adbd，直接掐断有线投屏 → 投屏中绝不执行。
+        if running {
+            debugLog("[USB状态] 投屏中：仅更新在线状态，跳过 USB→Wi-Fi tcpip 探测")
+            return needsPendingReconnect
+        }
+
         // ③ 探测：只要这台设备有 USB、且没有绿字、且这一轮没探测过 → 去试它的 WiFi
         for d in list where d.isUSB && d.online {
             let key = deviceKey(d)
@@ -3947,14 +3958,45 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 连接
 
     private func tryAdbConnect(_ addr: String) -> Bool {
-        let r = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbConnect)
+        connectAdbVerified(addr, timeout: Timeout.adbConnect, tag: "[连接]")
+    }
+
+    /// adb connect 并核对列表真的进入 online；点对点修复「already connected 但列表仍 offline」：
+    /// adb 里残留同一地址的 offline 条目时，connect 只回 already connected to ...、列表仍是 offline，
+    /// 这时必须先 disconnect 清掉失效条目再重连一次，不能当成失败进退避（2/5/10/20 秒会反复 tcpip）。
+    /// 过程细节只进 debug.log，界面日志由调用方统一打一条结果（2026-12-17 用户定）。
+    private func connectAdbVerified(_ addr: String, timeout: TimeInterval, tag: String,
+                                    stillValid: (() -> Bool)? = nil) -> Bool {
+        func valid() -> Bool { stillValid?() ?? true }
+        func waitOnline(_ budget: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(budget)
+            while true {
+                if !valid() { return false }
+                if Self.adbDevices(adbBin).contains(where: { $0.serial == addr && $0.online }) {
+                    return true
+                }
+                if Date() >= deadline { return false }
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+        }
+        let r = Shell.run(adbBin, ["connect", addr], timeout: timeout)
+        guard valid() else { return false }
         let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
         // ⚠️ 超时那句是 Shell.run 自己拼的「命令超时（N 秒）：<adb 完整路径> connect <地址>」，
         //    带整条命令和路径，属于脏代码，**不进界面日志**（2026-12-16 用户定）；原文只留 debug.log。
-        // 过程细节只进 debug.log，界面日志由调用方统一打一条结果（2026-12-17 用户定）
-        debugLog("[连接] adb connect \(addr) → \(out)（status=\(r.status)）")
-        let list = Self.adbDevices(adbBin)
-        return list.contains { $0.serial == addr && $0.online }
+        debugLog("\(tag) adb connect \(addr) → \(out)（status=\(r.status)）")
+        if waitOnline(1.2) { return true }
+        if out.lowercased().contains("already connected") {
+            debugLog("\(tag) \(addr) 返回 already connected 但列表仍非 online → 先 disconnect 清掉失效条目再重连")
+            _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+            guard valid() else { return false }
+            let r2 = Shell.run(adbBin, ["connect", addr], timeout: timeout)
+            guard valid() else { return false }
+            let out2 = r2.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            debugLog("\(tag) 清掉失效条目后重连 \(addr) → \(out2)（status=\(r2.status)）")
+            if waitOnline(1.2) { return true }
+        }
+        return false
     }
 
     /// 选中某台探测到的设备作为当前设备
