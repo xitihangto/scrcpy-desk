@@ -3372,6 +3372,28 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 continue
             }
 
+            // ⚠️ 2026-12-17 修：极端时序（重新探测后插线瞬间开 WiFi）下，本轮识别还没跑，
+            //    presence 里只有 adb devices -l 的型号代号（ABR-AL00）。结果日志若直接取显示名，
+            //    会打出「ABR-AL00 已切到无线」；设备栏因为待识别挂起不会闪这个词，但日志已经脏了。
+            //    探测前先用 USB 稳定在线时读一次机型（tcpip 后 adbd 会重启，那时读不到），
+            //    既让日志用真名，也补进总参数，后续识别不必重复读。
+            var probeSN = !st.serial.isEmpty ? st.serial : key
+            var probeName = self.displayName(for: d)
+            if st.brand.isEmpty && st.market.isEmpty {
+                let meta = self.fetchMeta(serial: d.serial)
+                if !(meta.brand.isEmpty && meta.model.isEmpty && meta.market.isEmpty) {
+                    let resolved = composeDisplayName(brand: meta.brand, model: meta.model,
+                                                      market: meta.market, fallback: "")
+                    if !resolved.isEmpty { probeName = resolved }
+                    if !meta.sn.isEmpty { probeSN = meta.sn }
+                    self.main {
+                        self.rememberMeta(meta, serial: d.serial, ip: ip)
+                        self.identifiedThisSession.insert(d.serial)
+                    }
+                    debugLog("[USB检测] \(d.serial) 探测前补识别 → \(probeName)")
+                }
+            }
+
             st.probed = true
             st.lastIP = ip
             presence[key] = st
@@ -3401,8 +3423,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //    就会用「地址」当身份新建一条空记录：名字退化成型号代号（ABR-AL00）、
             //    设备栏多出一行、位置也跟着变。
             //    SN 是这台 USB 设备自己的序列号（key / st.serial），不是由 IP 反查。
-            let sn = !st.serial.isEmpty ? st.serial : key
-            let name = self.displayName(for: d)
+            let sn = probeSN
+            let name = probeName
             if ok {
                 pinAlias(sn: sn, addr: addr)
                 main {
