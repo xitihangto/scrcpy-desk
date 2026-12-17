@@ -11,7 +11,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${SCRCPY_VERSION:-3.3.3}"
+VERSION="${SCRCPY_VERSION:-5.0.1}"
+# adb 保持 36.0.0（3.3.3 自带）；5.0.1 的 scrcpy 与它实测兼容，不要跟着升。
+ADB_VERSION="${ADB_VERSION:-3.3.3}"
 ARCH="arm64"
 MODE="local"
 SRC_DIR=""
@@ -41,6 +43,7 @@ copy_from() {
   done
   mkdir -p "$dest"
   cp -f "$src/scrcpy" "$src/adb" "$src/scrcpy-server" "$dest/"
+  [ -f "$src/disconnected.png" ] && cp -f "$src/disconnected.png" "$dest/" || true
   [ -f "$src/icon.png" ] && cp -f "$src/icon.png" "$dest/" || true
   chmod 755 "$dest/scrcpy" "$dest/adb"
   echo "✅ $(basename "$dest"): $(file "$dest/scrcpy" | sed 's/.*: //' | cut -d, -f1)"
@@ -55,7 +58,25 @@ fetch_one() {
     echo "下载 $url"
     curl -L --fail -o "$tmp/s.tar.gz" "$url"
     tar -xzf "$tmp/s.tar.gz" -C "$tmp"
-    copy_from "$tmp/scrcpy-macos-$suffix-v$VERSION" "$dest"
+    local src="$tmp/scrcpy-macos-$suffix-v$VERSION"
+    mkdir -p "$dest"
+    for f in scrcpy scrcpy-server disconnected.png; do
+      [ -f "$src/$f" ] || { echo "缺少 $src/$f"; exit 1; }
+      cp -f "$src/$f" "$dest/"
+    done
+    [ -f "$src/icon.png" ] && cp -f "$src/icon.png" "$dest/" || true
+
+    # adb 单独取 3.3.3 包里的那一个（保持 36.0.0）
+    local adb_url="https://github.com/Genymobile/scrcpy/releases/download/v$ADB_VERSION/scrcpy-macos-$suffix-v$ADB_VERSION.tar.gz"
+    echo "下载 $adb_url"
+    curl -L --fail -o "$tmp/a.tar.gz" "$adb_url"
+    mkdir -p "$tmp/adb"
+    tar -xzf "$tmp/a.tar.gz" -C "$tmp/adb"
+    local adb_src="$tmp/adb/scrcpy-macos-$suffix-v$ADB_VERSION/adb"
+    [ -f "$adb_src" ] || { echo "缺少 $adb_src"; exit 1; }
+    cp -f "$adb_src" "$dest/adb"
+    chmod 755 "$dest/scrcpy" "$dest/adb" "$dest/scrcpy-server"
+    echo "✅ $(basename "$dest"): scrcpy $VERSION + adb $ADB_VERSION"
     rm -rf "$tmp"
     return
   fi
