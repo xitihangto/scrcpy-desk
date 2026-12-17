@@ -553,6 +553,10 @@ final class AppModel: ObservableObject {
         var hasUSB = false
         var hasWifi = false          // 绿字：adb 里有这台机器的无线链路
         var isOnline = false         // 当前是否在线，"在不在"一律看它
+        // ——— 两拍确认（同一异常连续两个轮询周期才真正改变状态） ———
+        var offlinePending = false   // 整台设备本轮不在 adb 里，等下一轮确认
+        var usbDropPending = false   // USB 本轮不在 adb/总线上，等下一轮确认
+        var wifiDropPending = false  // 无线本轮不在 adb 里，等下一轮确认
 
         // ——— 设备参数（识别到的就一次性写全，不分批） ———
         var serial = ""              // SN
@@ -565,7 +569,9 @@ final class AppModel: ObservableObject {
         var isTV = false             // 电视（含机顶盒/投影等非手机大屏设备）
 
         // ——— 交互/流程状态 ———
-        var probed = false           // 这一轮插着期间是否已探测过 WiFi
+        var probed = false           // 这一轮插着期间是否已成功探测过 WiFi（失败会回滚）
+        var probeFailCount = 0       // USB 切无线探测连续失败次数（用于退避重试）
+        var probeBlockedUntil: Date = .distantPast   // 本次探测失败后的退避截止时间
         var isPicked = false         // 用户是否已选定这台
 
         /// 从一份识别结果整块灌进来（一次性写完，避免"分批写入→界面先看到半截"）
@@ -606,6 +612,12 @@ final class AppModel: ObservableObject {
             st.hasUSB = usbKeys.contains(key)
             st.hasWifi = wifiKeys.contains(key)
             st.isOnline = true
+            st.offlinePending = false
+            st.usbDropPending = false
+            st.wifiDropPending = false
+            st.probed = false
+            st.probeFailCount = 0
+            st.probeBlockedUntil = .distantPast
             if let ip = ipByKey[key] { st.lastIP = ip }
             if let d = list.first(where: { deviceKey($0) == key }), st.name.isEmpty {
                 st.name = displayName(for: d)
@@ -750,8 +762,10 @@ final class AppModel: ObservableObject {
         // 界面点不动。服务都不回应了，重连必然失败，省掉。
         guard !serverStuckNotified else { return }
         // 带上"这台设备应该是什么 SN"，连上后要核对，防止 IP 被别的设备拿走时张冠李戴
+        // 两拍确认期间（offlinePending）也允许后台重连：设备栏仍保持在线，
+        // 若能在下一轮确认前连回来，就不会出现离线闪动。
         let targets: [(addr: String, sn: String)] = presence.compactMap { key, st in
-            guard !st.isOnline, !st.lastIP.isEmpty else { return nil }
+            guard (!st.isOnline || st.offlinePending), !st.lastIP.isEmpty else { return nil }
             let sn = !st.serial.isEmpty ? st.serial : key
             return ("\(st.lastIP):5555", sn)
         }
@@ -1537,7 +1551,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             let list = self.pruneDeadDevices(known)
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
-            self.checkUSBWifi(list, port: self.record?.port ?? 5555)
+            let needsPendingReconnect = self.checkUSBWifi(list, port: self.record?.port ?? 5555)
             self.main {
                 // ⚠️ **先识别、后上屏**（2026-12-14 用户定）：新设备必须等机型信息拿全了再一起出现，
                 //    否则会先闪一个退化的型号代号（ABR-AL00）、识别完再变成真名字（HUAWEI P50）。
@@ -1567,6 +1581,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 设备只支持一种投屏方式时，把 2 号卡开关自动拨到那一档
                 self.syncLinkMode()
                 self.updateHint()
+                // 刚进入「离线待确认」时，立刻把后台自动重连提上来跑一次（不阻塞本轮轮询）：
+                // 若无线能在下一轮确认前连回来，设备栏就能平稳保持在线、不闪离线。
+                if needsPendingReconnect { self.retryOfflineWireless() }
             }
         }
     }
@@ -2479,20 +2496,39 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return d.serial
     }
 
-    /// 给「握手中」的 USB 设备补一条占位记录，让设备栏行、1 号卡、选用按钮都按「在场」处理。
+    /// 给「握手中 / 两拍确认待定」的设备补占位记录，让设备栏行、1 号卡、选用按钮都按「在场」处理。
     ///
-    /// 握手期间 adb 列表里整条不见了（重新枚举 / 重新授权），但总参数判定是
-    /// 「握手中，不判掉线」。如果只把判定做对、设备列表里却没有它，
+    /// 握手期间或单轮抖动时 adb 列表里可能整条不见了，但总参数判定是
+    /// 「暂保持在线」。如果只把判定做对、设备列表里却没有它，
     /// 界面照样会闪「设备离线 / 暂无设备」—— **判定和渲染必须一致**。
-    /// ⛔ 只补 USB：无线掉线有端口探测兜底，不套这套。
+    /// USB 补 authorizing 占位；WiFi 补一条在线占位（仅用于这两拍内保持设备栏不变）。
     private func withHandshakingPlaceholders(_ list: [Device]) -> [Device] {
         var out = list
-        for (key, st) in presence where st.isOnline && st.hasUSB {
+        for (key, st) in presence where st.isOnline {
             if pendingIdentify.contains(key) { continue }   // 待识别的先不补占位
             let sn = !st.serial.isEmpty ? st.serial : key
-            guard !sn.isEmpty, !sn.contains(":") else { continue }
-            if out.contains(where: { $0.isUSB && ($0.serial == sn || deviceKey($0) == key) }) { continue }
-            out.append(Device(serial: sn, state: "authorizing", model: st.model, isUSB: true))
+            if st.hasUSB, !sn.isEmpty, !sn.contains(":"),
+               !out.contains(where: { $0.isUSB && ($0.serial == sn || deviceKey($0) == key) }) {
+                out.append(Device(serial: sn, state: "authorizing", model: st.model, isUSB: true))
+            }
+            if st.hasWifi {
+                let addr = !st.lastIP.isEmpty ? "\(st.lastIP):5555" : (key.contains(":") ? key : "")
+                if !addr.isEmpty {
+                    if let idx = out.firstIndex(where: { !$0.isUSB && deviceKey($0) == key }) {
+                        // 已有无线条目但本轮是 offline/暂缺：临时提升为在线占位，保持同一个 id 不重复
+                        if !out[idx].online {
+                            out[idx] = Device(serial: out[idx].serial, state: "device",
+                                              model: st.model, isUSB: false)
+                        }
+                    } else {
+                        let placeholder = Device(serial: addr, state: "device",
+                                                 model: st.model, isUSB: false)
+                        if deviceKey(placeholder) == key {
+                            out.append(placeholder)
+                        }
+                    }
+                }
+            }
         }
         return out
     }
@@ -3130,34 +3166,48 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     // MARK: USB 探测
 
-    /// 判掉线前对 USB 总线做一次**当场复核**。
+    /// 每个轮询周期对 USB 总线只做**一次**轻量复核，不在轮内 sleep / 重试。
     ///
-    /// ⚠️ 2026-12-14 22:45:01 实测踩到：手机重新枚举 USB 的那一瞬间，设备会短暂**从总线上也消失**，
-    /// 这时和「真的拔线」在探测上一模一样 —— 单问一次必然误判成掉线。
-    /// 所以最多问 3 次、每次隔 0.3 秒；任何一次「在」都算握手。
-    /// 真拔线时三次都不在 → 照常判掉线，只多花 0.6 秒。
-    /// ⛔ 这不是「握手时间窗口」：不设秒数，只是当场多看两眼。
-    private func onBusWithRecheck(_ sn: String) -> Bool {
-        for attempt in 1...3 {
-            if USBProbe.isOnBus(serial: sn) { return true }
-            if attempt < 3 { Thread.sleep(forTimeInterval: 0.3) }
-        }
-        debugLog("[总参数] \(sn) 总线复核 3 次都不在 → 按真拔线处理")
-        return false
+    /// 历史上在单轮内复核 3 次（共等 0.6s）既拖慢单轮，又容易和下一轮面对面撞上；
+    /// 现在把「持续不在」的判断交给连续两个轮询周期的两拍确认。
+    private func onUsbBusOnce(_ sn: String) -> Bool {
+        guard !sn.isEmpty, !sn.contains(":") else { return false }
+        return USBProbe.isOnBus(serial: sn)
     }
 
     /// 轮询里调用：对"还没探测过"的 USB 设备读一次 wlan0。
     /// 读到 IP 说明它开了 WiFi → 走一次 tcpip + connect 把它接上；
     /// 读不到说明没开，什么都不做（下轮再看）。探测成功的设备记进 usbWifiProbed，不再重复。
-    private func checkUSBWifi(_ list: [Device], port: Int) {
+    private func checkUSBWifi(_ list: [Device], port: Int) -> Bool {
         // 扫描 / 识别 / 重新探测期间不跑变化检测：那时设备状态还没确定，
         // 跑出来的"掉线 / 切换"提示都是错的（固定流程：扫描阶段只报进度，不报设备状态）。
         // 扫描 / 识别 / 重新探测期间、以及上屏后的宽限期内，**整个检测都不做** ——
         // 既省掉无意义的计算，也避免旧状态被提前改写（否则 2 秒后第一轮仍会误报掉线）。
-        guard !running, !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return }
+        guard !running, !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return false }
         guard Date() >= dropGraceUntil else {
             debugLog("[USB状态] 上屏宽限期内，跳过本轮检测")
-            return
+            return false
+        }
+        var needsPendingReconnect = false
+
+        // 设备整条从 adb 列表消失、但 USB 总线上还在（握手中）时，USB 可以继续按握手保持，
+        // 但无线不能跟着无限期保持在线——同样按「连续两轮不在」两拍确认掉线。
+        func applyWifiMiss(_ st: inout DevicePresence, key: String) {
+            guard st.hasWifi else {
+                st.wifiDropPending = false
+                return
+            }
+            if st.wifiDropPending {
+                st.hasWifi = false
+                st.wifiDropPending = false
+                st.probed = false
+                st.probeFailCount = 0
+                st.probeBlockedUntil = .distantPast
+                debugLog("[USB状态] \(key) 无线连续两轮不在 adb 里 → 确认无线掉线")
+            } else {
+                st.wifiDropPending = true
+                debugLog("[USB状态] \(key) 无线本轮不在 adb 里（第 1/2 轮）→ 暂保持无线状态")
+            }
         }
 
         // ① 刷新"总状态"。这是唯一依据，不分纯 USB / 双在线。
@@ -3184,23 +3234,57 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             var st = presence[key] ?? DevicePresence()
             let hadWifi = st.hasWifi
             let hadUSB = st.hasUSB
-            var usbNow = usbKeys.contains(key)
-            let wifiNow = wifiKeys.contains(key)
-            // ⚠️ 2026-12-17 修：纯 WiFi 设备插入 USB 时，手机重新枚举 / adbd 重启会让
-            //    USB 通道短暂从 adb 里消失，同时设备仍以无线身份在列表里。
-            //    此时整条设备并没有「从 adb 消失」，下面的 suspects + 总线复核兜底走不到，
-            //    若直接把 hasUSB 置 false，设备栏 USB 图标就会闪没再闪回（出现-消失-再出现）。
-            //    这里补同一套判据：线还在系统总线上就保持 USB 在线。
-            if !usbNow && hadUSB && wifiNow {
-                let sn = !st.serial.isEmpty ? st.serial : key
-                if !sn.contains(":"), onBusWithRecheck(sn) {
+            let usbRaw = usbKeys.contains(key)
+            let wifiRaw = wifiKeys.contains(key)
+            let sn = !st.serial.isEmpty ? st.serial : key
+
+            // USB：在 adb 里 → 立即生效；不在 adb → 本周期只查一次总线，
+            // 仍不在则记「待确认」，连续第二个周期仍不在才真正算断开。
+            var usbNow = usbRaw
+            if usbRaw {
+                st.usbDropPending = false
+            } else if hadUSB {
+                if onUsbBusOnce(sn) {
                     usbNow = true
-                    debugLog("[USB状态] \(key) USB 通道短暂不在 adb 里但仍在总线上 → 保持 USB 状态")
+                    st.usbDropPending = false
+                    debugLog("[USB状态] \(key) USB 不在 adb 但仍在总线上 → 保持 USB 状态")
+                } else if st.usbDropPending {
+                    usbNow = false
+                    st.usbDropPending = false
+                    debugLog("[USB状态] \(key) USB 连续两轮不在 adb/总线上 → 确认断开")
+                } else {
+                    usbNow = true
+                    st.usbDropPending = true
+                    debugLog("[USB状态] \(key) USB 本轮不在 adb/总线上（第 1/2 轮）→ 暂保持 USB 状态")
                 }
+            } else {
+                st.usbDropPending = false
+                usbNow = false
             }
+
+            // WiFi：在 adb 里 → 立即生效；不在 → 连续两轮不在才确认掉线。
+            var wifiNow = wifiRaw
+            if wifiRaw {
+                st.wifiDropPending = false
+            } else if hadWifi {
+                if st.wifiDropPending {
+                    wifiNow = false
+                    st.wifiDropPending = false
+                    debugLog("[USB状态] \(key) 无线连续两轮不在 adb 里 → 确认无线掉线")
+                } else {
+                    wifiNow = true
+                    st.wifiDropPending = true
+                    debugLog("[USB状态] \(key) 无线本轮不在 adb 里（第 1/2 轮）→ 暂保持无线状态")
+                }
+            } else {
+                st.wifiDropPending = false
+                wifiNow = false
+            }
+
             st.hasUSB = usbNow
             st.hasWifi = wifiNow
             st.isOnline = true      // 这一轮出现过且在线的才会走到这里
+            st.offlinePending = false
             // isPicked 只由"用户点选用"来写（见 choose），这里不回写，避免与 activeSerial 形成循环
             // 设备参数一次性整块灌进总参数（型号/market/Android/SN/IP/电视标记）
             if let d = list.first(where: { deviceKey($0) == key }), st.name.isEmpty {
@@ -3210,6 +3294,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 无线掉了（原本有、现在没有）→ 清掉"已探测"标记，允许下一轮重新探测重连
             if hadWifi && !st.hasWifi {
                 st.probed = false
+                st.probeFailCount = 0
+                st.probeBlockedUntil = .distantPast
                 debugLog("[USB状态] \(key) 无线掉线，允许重新探测")
             }
             presence[key] = st
@@ -3253,9 +3339,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 guard st.isOnline || st.hasUSB || st.hasWifi else { continue }
                 // ① 再查一次 adb devices（握手中的 USB 设备也算「还在」）
                 let addrKey = !st.serial.isEmpty ? st.serial : key
-                if let d = recheck.first(where: { $0.serial == addrKey || $0.serial == key }),
-                   d.online || d.handshaking {
+                let recheckMatches = recheck.filter { $0.serial == addrKey || $0.serial == key }
+                if let d = recheckMatches.first(where: { $0.online || $0.handshaking }) {
                     st.isOnline = true
+                    st.offlinePending = false
+                    if recheckMatches.contains(where: { $0.isUSB && ($0.online || $0.handshaking) }) {
+                        st.hasUSB = true
+                        st.usbDropPending = false
+                    }
+                    if recheckMatches.contains(where: { !$0.isUSB && $0.online }) {
+                        st.hasWifi = true
+                        st.wifiDropPending = false
+                    } else if d.isUSB {
+                        // 复查只剩 USB、没有无线在线 → 无线也要走两拍确认，不能一直挂着
+                        applyWifiMiss(&st, key: key)
+                    }
                     presence[key] = st
                     debugLog("[总参数] \(key) 复查仍在 adb 里，不算掉线")
                     continue
@@ -3269,24 +3367,36 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     if after.contains(where: { $0.serial == target && $0.online }) {
                         st.isOnline = true
                         st.hasWifi = true
+                        st.wifiDropPending = false
+                        st.offlinePending = false
                         presence[key] = st
                         debugLog("[总参数] \(key) connect 复查恢复在线，不算掉线")
                         continue
                     }
                 }
-                // ③ USB 设备整条从 adb 里不见了：问系统总线。
+                // ③ USB 设备整条从 adb 里不见了：本周期只问一次系统总线。
                 //    总线上还在 → 手机只是在重新握手，**不判掉线**（用户定：持续握手就持续在线）；
-                //    总线上没了 → 真的拔线了，照常判掉线。
-                //    ⚠️ 22:45:01 实测踩到：手机**重新枚举 USB 的那一瞬间**，设备会短暂从总线上也消失，
-                //    跟真拔线在探测上一模一样。所以判掉线前当场复核几次（见 onBusWithRecheck）——
-                //    这是「当场复核」，不是握手时间窗口：真拔线时三次都不在，照常判掉线。
+                //    总线上没了 → 记「离线待确认」，连续第二个周期仍不在才真正判掉线。
                 let sn = !st.serial.isEmpty ? st.serial : key
                 if (st.hasUSB || !key.contains(":")) && !sn.contains(":"),
-                   onBusWithRecheck(sn) {
+                   onUsbBusOnce(sn) {
                     st.isOnline = true
                     st.hasUSB = true
+                    st.offlinePending = false
+                    st.usbDropPending = false
+                    applyWifiMiss(&st, key: key)
                     presence[key] = st
                     debugLog("[总参数] \(key) adb 里不见了，但 USB 总线上还在 → 握手中，不判掉线")
+                    continue
+                }
+                // 第一轮：只记待确认，设备栏与链路状态都不动；第二轮仍不在才真掉线。
+                if !st.offlinePending {
+                    st.offlinePending = true
+                    if st.hasUSB && !sn.contains(":") { st.usbDropPending = true }
+                    if st.hasWifi { st.wifiDropPending = true }
+                    presence[key] = st
+                    if !st.lastIP.isEmpty { needsPendingReconnect = true }
+                    debugLog("[总参数] \(key) 本轮完全不在 adb 里（第 1/2 轮）→ 暂保持在线状态")
                     continue
                 }
                 stillDead.append(key)
@@ -3297,7 +3407,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 st.isOnline = false
                 st.hasUSB = false
                 st.hasWifi = false
+                st.offlinePending = false
+                st.usbDropPending = false
+                st.wifiDropPending = false
                 st.probed = false
+                st.probeFailCount = 0
+                st.probeBlockedUntil = .distantPast
                 presence[key] = st
                 pendingIdentify.remove(key)   // 真掉线了就别再等识别，让离线行正常显示
                 debugLog("[总参数] \(key) 确认掉线（保留行）")
@@ -3330,21 +3445,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 let n = self.nameFor(serial: key, fallback: now.name)
                 main { self.append("📴 \(n) 的无线连接断开，已切换为 USB 有线连接") }
             }
-            // 双在线时拔掉 USB：无线还在，只是少了一条链路
+            // 双在线时拔掉 USB：无线还在，只是少了一条链路。
+            // 现在 USB 断开必须连续两轮确认（且总线单次复核不在）才会走到这里，
+            // 本周期不再重复查总线，避免同一轮里出现多次复核。
             if old.hasUSB && !now.hasUSB && now.hasWifi {
-                // ⚠️ **插入时也会走到这里，必须挡住**（2026-12-15 用户给的事实）：
-                // 插上数据线 → 我们自己发「切无线」（adb tcpip 5555）→ 手机调试服务重启一次
-                // → USB 那条通道短暂断开 → 这里就会报一条「USB 已断开」。
-                // 可用户根本没拔线，报了就是误导（每次插拔提示两次，插入那次是假的）。
-                //
-                // 修法与「插线握手不判掉线」同一套判据：**线还插在总线上 = 不是拔线**。
-                // 真拔线时总线复核三次都不在 → 照常报；切无线造成的短暂断开 → 总线上还在 → 不报。
-                let sn = !now.serial.isEmpty ? now.serial : key
-                let stillPlugged = !sn.contains(":") && onBusWithRecheck(sn)
-                if stillPlugged {
-                    debugLog("[USB提示] \(key) USB 通道短暂断开，但线还在总线上（切无线导致）→ 不报「USB 已断开」")
-                    continue
-                }
                 let n = self.nameFor(serial: key, fallback: now.name)
                 main { self.append("🔌 \(n) 的 USB 已断开，已切换为无线连接") }
             }
@@ -3364,7 +3468,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let key = deviceKey(d)
             guard var st = presence[key] else { continue }
             if st.hasWifi { continue }        // 绿字亮着，不用管
-            if st.probed { continue }         // 这一轮已经试过了
+            if st.probed { continue }         // 已探测成功过，不用再试
+            if Date() < st.probeBlockedUntil { continue }   // 失败退避中，等截止时间后再试
 
             // 先确认手机"真的连上了 WiFi"（纯流量的 wlan0 会有运营商内网地址，不能拿 IP 判断）
             guard wifiConnected(serial: d.serial) else {
@@ -3447,12 +3552,34 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     self.append("📶 \(name) 已切到无线：\(ip)")
                 }
             } else {
-                debugLog("[USB检测] connect \(addr) 失败，保持 USB 有线")
-                main { self.append("⚠️ \(name) 无线连接失败（\(ip)），继续用 USB 有线") }
+                // ⚠️ 2026-12-17 修：探测失败不能把 probed 永久锁死（否则 hasWifi 从未 true、
+                //    hadWifi && !hasWifi 的重置条件永远不成立，WiFi 再也不会自动探测）。
+                //    回滚 probed，并用递增退避允许后续重试；有限次内仍失败也只在 debug 记，
+                //    避免每 2 秒重复 tcpip 把 adbd 反复重启（曾经踩过的死循环坑）。
+                var latest = presence[key] ?? st
+                latest.probed = false
+                latest.probeFailCount += 1
+                let delay: TimeInterval
+                switch latest.probeFailCount {
+                case 1: delay = 2
+                case 2: delay = 5
+                case 3: delay = 10
+                default: delay = 20
+                }
+                latest.probeBlockedUntil = Date().addingTimeInterval(delay)
+                presence[key] = latest
+                debugLog("[USB检测] connect \(addr) 失败，保持 USB 有线；\(Int(delay))s 后重试（连续失败 \(latest.probeFailCount) 次）")
+                if latest.probeFailCount == 1 {
+                    main { self.append("⚠️ \(name) 无线连接失败（\(ip)），继续用 USB 有线") }
+                }
             }
-            main { self.refresh() }
-            return
+            // ⛔ 不要在这里额外 self.refresh()：它会再向 adbQueue 排一次 performRefresh，
+            //    用原始 adb 列表直接覆盖 devices（绕过两拍占位）。WiFi 探测里的 adb tcpip
+            //    刚重启过 adbd，此时原始列表可能短暂只剩无线 / 没有 USB，会把在线 USB 踢掉一拍。
+            //    本轮 pollDevices 的收尾本来就会按 presence + 占位统一刷新设备栏。
+            return needsPendingReconnect
         }
+        return needsPendingReconnect
     }
 
     /// 只固化「地址 → SN」映射，不动总参数。**可以在任意线程调用** ——
@@ -3568,6 +3695,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var st = presence[sn] ?? DevicePresence()
         st.hasWifi = true
         st.isOnline = true
+        st.wifiDropPending = false
+        st.offlinePending = false
+        st.probeFailCount = 0
+        st.probeBlockedUntil = .distantPast
         if st.serial.isEmpty { st.serial = sn }
         if !addr.isEmpty, let ip = addr.split(separator: ":").first.map(String.init), st.lastIP.isEmpty {
             st.lastIP = ip
@@ -3893,21 +4024,42 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         check()
     }
 
+    /// connect 后轮询 adb 设备状态，等它真正进入 `device`（online）再读 SN。
+    /// adb connect 输出 “connected to” 只代表连接请求被接受，不代表设备已就绪。
+    private func waitForAdbOnline(_ addr: String, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if Self.adbDevices(adbBin).contains(where: { $0.serial == addr && $0.online }) {
+                return true
+            }
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+    }
+
     /// 扫描期连一台设备并把参数读齐。读不到 SN 最多**再试 2 次**（共 3 次尝试）——
     /// 识别阶段已经不再兜底，扫描期是唯一机会，首次 connect 偶发失败不能直接算连不上。
     private func connectAndFetchMeta(addr: String)
         -> (brand: String, model: String, android: String, sn: String, market: String, isTV: Bool) {
-        _ = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-        var meta = fetchMeta(serial: addr)
-        var attempt = 0
-        while meta.sn.isEmpty, attempt < 2 {
-            attempt += 1
+        var meta = (brand: "", model: "", android: "", sn: "", market: "", isTV: false)
+        for attempt in 1...3 {
             let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
-            let ok = cr.output.lowercased().contains("connected to")
-            debugLog("[扫描重试] \(addr) 第 \(attempt) 次 connect=\(ok)")
-            Thread.sleep(forTimeInterval: ok ? 0.4 : 0.3)
-            if ok { meta = fetchMeta(serial: addr) }
-            if meta.sn.isEmpty { _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort) }
+            let connected = cr.output.lowercased().contains("connected to")
+            if attempt > 1 {
+                debugLog("[扫描重试] \(addr) 第 \(attempt - 1) 次 connect=\(connected)")
+            }
+            // ⚠️ 2026-12-17 修：15:09 启动实测出现过「connect=connected to」后立刻 fetchMeta
+            //    读不到 SN（设备还没稳定进入 device 状态）。先等 adb 真正 online 再读参数，
+            //    避免初始化扫描漏掉 WiFi、只剩 USB 上屏。
+            if connected, waitForAdbOnline(addr, timeout: 1.2) {
+                meta = fetchMeta(serial: addr)
+                if !meta.sn.isEmpty { return meta }
+                debugLog("[扫描] \(addr) 已在线但读不到 SN（第 \(attempt)/3 次尝试）")
+            } else {
+                debugLog("[扫描] \(addr) 未进入 device 状态（第 \(attempt)/3 次尝试）")
+            }
+            _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+            if attempt < 3 { Thread.sleep(forTimeInterval: 0.3) }
         }
         return meta
     }
