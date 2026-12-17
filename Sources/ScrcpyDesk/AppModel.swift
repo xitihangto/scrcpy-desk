@@ -2491,7 +2491,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if pendingIdentify.contains(key) { continue }   // 待识别的先不补占位
             let sn = !st.serial.isEmpty ? st.serial : key
             guard !sn.isEmpty, !sn.contains(":") else { continue }
-            if out.contains(where: { $0.serial == sn || deviceKey($0) == key }) { continue }
+            if out.contains(where: { $0.isUSB && ($0.serial == sn || deviceKey($0) == key) }) { continue }
             out.append(Device(serial: sn, state: "authorizing", model: st.model, isUSB: true))
         }
         return out
@@ -3183,8 +3183,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if oldPresence[key] == nil { pendingIdentify.insert(key) }
             var st = presence[key] ?? DevicePresence()
             let hadWifi = st.hasWifi
-            st.hasUSB = usbKeys.contains(key)
-            st.hasWifi = wifiKeys.contains(key)
+            let hadUSB = st.hasUSB
+            var usbNow = usbKeys.contains(key)
+            let wifiNow = wifiKeys.contains(key)
+            // ⚠️ 2026-12-17 修：纯 WiFi 设备插入 USB 时，手机重新枚举 / adbd 重启会让
+            //    USB 通道短暂从 adb 里消失，同时设备仍以无线身份在列表里。
+            //    此时整条设备并没有「从 adb 消失」，下面的 suspects + 总线复核兜底走不到，
+            //    若直接把 hasUSB 置 false，设备栏 USB 图标就会闪没再闪回（出现-消失-再出现）。
+            //    这里补同一套判据：线还在系统总线上就保持 USB 在线。
+            if !usbNow && hadUSB && wifiNow {
+                let sn = !st.serial.isEmpty ? st.serial : key
+                if !sn.contains(":"), onBusWithRecheck(sn) {
+                    usbNow = true
+                    debugLog("[USB状态] \(key) USB 通道短暂不在 adb 里但仍在总线上 → 保持 USB 状态")
+                }
+            }
+            st.hasUSB = usbNow
+            st.hasWifi = wifiNow
             st.isOnline = true      // 这一轮出现过且在线的才会走到这里
             // isPicked 只由"用户点选用"来写（见 choose），这里不回写，避免与 activeSerial 形成循环
             // 设备参数一次性整块灌进总参数（型号/market/Android/SN/IP/电视标记）
