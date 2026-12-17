@@ -555,7 +555,7 @@ final class AppModel: ObservableObject {
         var isOnline = false         // 当前是否在线，"在不在"一律看它
         // ——— 两拍确认（同一异常连续两个轮询周期才真正改变状态） ———
         var offlinePending = false   // 整台设备本轮不在 adb 里，等下一轮确认
-        var usbDropPending = false   // USB 本轮不在 adb/总线上，等下一轮确认
+        var usbDropPending = false   // USB 本轮不满足「总线 + adb 可见」双条件，等下一轮确认
         var wifiDropPending = false  // 无线本轮不在 adb 里，等下一轮确认
 
         // ——— 设备参数（识别到的就一次性写全，不分批） ———
@@ -1885,7 +1885,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         } else {
             append("🧹 已断开 \(stale.count) 条失效的 adb 连接")
         }
-        main { self.refresh() }
+        // 总原则 1：这里在轮询周期内，禁止再 refresh() 走 performRefresh 直接覆盖 devices
+        // （会绕过 presence + 占位 / 两拍保护）。断开的僵尸条目下一轮轮询自然反映即可。
     }
 
     /// 设备后来连上了：把探测列表里对应的行同步成「已识别」，别让界面自相矛盾
@@ -3210,15 +3211,40 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
         }
 
+        // 总原则 4：USB 在线必须同时满足「USB 总线能查到 SN」+「adb 能列到该 USB serial」。
+        // 任一条件不满足都按两拍确认后才允许掉线，总线单独在不再无限保留 USB。
+        func applyUsbMiss(_ st: inout DevicePresence, key: String, reason: String) {
+            guard st.hasUSB else {
+                st.usbDropPending = false
+                return
+            }
+            if st.usbDropPending {
+                st.hasUSB = false
+                st.usbDropPending = false
+                debugLog("[USB状态] \(key) USB 连续两轮不满足在线条件（\(reason)）→ 确认断开")
+            } else {
+                st.usbDropPending = true
+                debugLog("[USB状态] \(key) USB 本轮不满足在线条件（\(reason)，第 1/2 轮）→ 暂保持 USB 状态")
+            }
+        }
+
+        // 总原则 2：本轮新增/恢复的上屏状态本轮锁定，下一轮才开始计确认。
+        // 关键字段门槛：SN 必须有；品牌/型号/market 至少有一个（market 缺失允许用品牌+型号兜底）。
+        func identityReady(_ st: DevicePresence) -> Bool {
+            !st.serial.isEmpty && (!st.model.isEmpty || !st.brand.isEmpty || !st.market.isEmpty)
+        }
+
         // ① 刷新"总状态"。这是唯一依据，不分纯 USB / 双在线。
         //    先把这一轮的 USB / 无线分别收集起来，再整体更新，才能正确判断 hasWifi 的翻转。
-        var usbKeys = Set<String>()
+        var usbKeys = Set<String>()        // adb 列表里可见的 USB serial（online / 握手都算）
+        var usbOnlineKeys = Set<String>()  // 其中 state=device 的 USB（adb 在线即证明 USB 总线必在）
         var wifiKeys = Set<String>()
         var wifiIPs: [String: String] = [:]
         for d in list where d.online || d.handshaking {
             let key = deviceKey(d)
             if d.isUSB {
                 usbKeys.insert(key)
+                if d.online { usbOnlineKeys.insert(key) }
             } else {
                 wifiKeys.insert(key)
                 let ip = String(d.serial.split(separator: ":").first ?? "")
@@ -3237,37 +3263,57 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let usbRaw = usbKeys.contains(key)
             let wifiRaw = wifiKeys.contains(key)
             let sn = !st.serial.isEmpty ? st.serial : key
+            // 总原则 2：USB / 无线任意一路本轮新出现（含新设备、单链路变双在线），
+            // 且关键字段已齐 → 本轮锁定，任何链路都不进入下线的「待确认」。
+            let newLinkAppeared = (usbRaw && !hadUSB) || (wifiRaw && !hadWifi)
+            let lockNewState = newLinkAppeared && identityReady(st)
 
-            // USB：在 adb 里 → 立即生效；不在 adb → 本周期只查一次总线，
-            // 仍不在则记「待确认」，连续第二个周期仍不在才真正算断开。
-            var usbNow = usbRaw
+            // USB：总原则 4 双条件缺一不可。
+            //   · adb 在线 → 双条件成立（adb 在线即证明走 USB 总线）
+            //   · adb 握手中（offline/authorizing/unauthorized）→ 补一次系统总线确认
+            //   · adb 看不到该 USB serial → 双条件不成立（哪怕总线还在也不单独保留）
+            var usbKeep = false
+            var usbMissReason = "adb 未列出该 USB"
             if usbRaw {
+                if usbOnlineKeys.contains(key) {
+                    usbKeep = true
+                } else {
+                    usbKeep = onUsbBusOnce(sn)
+                    if !usbKeep { usbMissReason = "adb 握手可见但 USB 总线不在" }
+                }
+            }
+            var usbNow = usbKeep
+            if usbKeep {
                 st.usbDropPending = false
             } else if hadUSB {
-                if onUsbBusOnce(sn) {
+                if lockNewState {
                     usbNow = true
                     st.usbDropPending = false
-                    debugLog("[USB状态] \(key) USB 不在 adb 但仍在总线上 → 保持 USB 状态")
+                    debugLog("[USB状态] \(key) 本轮新增状态锁定 → USB 暂不下线")
                 } else if st.usbDropPending {
                     usbNow = false
                     st.usbDropPending = false
-                    debugLog("[USB状态] \(key) USB 连续两轮不在 adb/总线上 → 确认断开")
+                    debugLog("[USB状态] \(key) USB 连续两轮不满足在线条件（\(usbMissReason)）→ 确认断开")
                 } else {
                     usbNow = true
                     st.usbDropPending = true
-                    debugLog("[USB状态] \(key) USB 本轮不在 adb/总线上（第 1/2 轮）→ 暂保持 USB 状态")
+                    debugLog("[USB状态] \(key) USB 本轮不满足在线条件（\(usbMissReason)，第 1/2 轮）→ 暂保持 USB 状态")
                 }
             } else {
                 st.usbDropPending = false
                 usbNow = false
             }
 
-            // WiFi：在 adb 里 → 立即生效；不在 → 连续两轮不在才确认掉线。
+            // WiFi：在 adb 里 → 立即生效；不在 → 连续两轮不在才确认掉线（新增状态本轮锁定）。
             var wifiNow = wifiRaw
             if wifiRaw {
                 st.wifiDropPending = false
             } else if hadWifi {
-                if st.wifiDropPending {
+                if lockNewState {
+                    wifiNow = true
+                    st.wifiDropPending = false
+                    debugLog("[USB状态] \(key) 本轮新增状态锁定 → 无线暂不掉线")
+                } else if st.wifiDropPending {
                     wifiNow = false
                     st.wifiDropPending = false
                     debugLog("[USB状态] \(key) 无线连续两轮不在 adb 里 → 确认无线掉线")
@@ -3337,25 +3383,41 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     }
                 }
                 guard st.isOnline || st.hasUSB || st.hasWifi else { continue }
-                // ① 再查一次 adb devices（握手中的 USB 设备也算「还在」）
+                // ① 再查一次 adb devices（握手中的 USB 设备也算「还在」，但仍须满足总原则 4 双条件）
                 let addrKey = !st.serial.isEmpty ? st.serial : key
                 let recheckMatches = recheck.filter { $0.serial == addrKey || $0.serial == key }
-                if let d = recheckMatches.first(where: { $0.online || $0.handshaking }) {
-                    st.isOnline = true
-                    st.offlinePending = false
-                    if recheckMatches.contains(where: { $0.isUSB && ($0.online || $0.handshaking) }) {
-                        st.hasUSB = true
-                        st.usbDropPending = false
+                if recheckMatches.contains(where: { $0.online || $0.handshaking }) {
+                    let reWifiOnline = recheckMatches.contains(where: { !$0.isUSB && $0.online })
+                    let reUsbOnline = recheckMatches.contains(where: { $0.isUSB && $0.online })
+                    let reUsbHandshake = recheckMatches.contains(where: { $0.isUSB && $0.handshaking })
+                    var reUsbHealthy = reUsbOnline
+                    if !reUsbHealthy && reUsbHandshake {
+                        let sn = !st.serial.isEmpty ? st.serial : key
+                        reUsbHealthy = onUsbBusOnce(sn)
                     }
-                    if recheckMatches.contains(where: { !$0.isUSB && $0.online }) {
+                    st.offlinePending = false
+                    if reWifiOnline {
                         st.hasWifi = true
                         st.wifiDropPending = false
-                    } else if d.isUSB {
-                        // 复查只剩 USB、没有无线在线 → 无线也要走两拍确认，不能一直挂着
+                    } else {
+                        // 复查没有无线在线 → 无线也要走两拍确认，不能一直挂着
                         applyWifiMiss(&st, key: key)
                     }
+                    if reUsbHealthy {
+                        st.hasUSB = true
+                        st.usbDropPending = false
+                    } else {
+                        applyUsbMiss(&st, key: key,
+                                     reason: reUsbHandshake ? "adb 握手可见但 USB 总线不在" : "adb 未列出该 USB")
+                    }
+                    st.isOnline = st.hasUSB || st.hasWifi
                     presence[key] = st
-                    debugLog("[总参数] \(key) 复查仍在 adb 里，不算掉线")
+                    if st.isOnline {
+                        debugLog("[总参数] \(key) 复查仍在 adb 里，不算掉线")
+                    } else {
+                        pendingIdentify.remove(key)
+                        debugLog("[总参数] \(key) 复查连续两轮不满足在线条件 → 确认掉线（保留行）")
+                    }
                     continue
                 }
                 // ② 主动 connect 一次确认
@@ -3369,27 +3431,21 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                         st.hasWifi = true
                         st.wifiDropPending = false
                         st.offlinePending = false
+                        if identityReady(st) {
+                            // 总原则 2：本轮新增/恢复无线在线状态 → USB 也本轮锁定，不带着旧 pending 掉线
+                            st.usbDropPending = false
+                            debugLog("[总参数] \(key) 本轮新增状态锁定 → USB 暂不下线")
+                        }
                         presence[key] = st
                         debugLog("[总参数] \(key) connect 复查恢复在线，不算掉线")
                         continue
                     }
                 }
-                // ③ USB 设备整条从 adb 里不见了：本周期只问一次系统总线。
-                //    总线上还在 → 手机只是在重新握手，**不判掉线**（用户定：持续握手就持续在线）；
-                //    总线上没了 → 记「离线待确认」，连续第二个周期仍不在才真正判掉线。
+                // ③ 到这里 adb 两次都看不到该设备的 USB serial：按总原则 4，
+                //    仅 USB 总线在也不能单独保留 USB（总线上还在但 adb 无 serial → 双条件不成立）。
+                //    能无限保持的「USB 握手」已在上面 recheck 分支覆盖（adb 可见 + 总线确认）。
+                //    第一轮只记待确认，设备栏与链路状态都不动；第二轮仍不在才真掉线。
                 let sn = !st.serial.isEmpty ? st.serial : key
-                if (st.hasUSB || !key.contains(":")) && !sn.contains(":"),
-                   onUsbBusOnce(sn) {
-                    st.isOnline = true
-                    st.hasUSB = true
-                    st.offlinePending = false
-                    st.usbDropPending = false
-                    applyWifiMiss(&st, key: key)
-                    presence[key] = st
-                    debugLog("[总参数] \(key) adb 里不见了，但 USB 总线上还在 → 握手中，不判掉线")
-                    continue
-                }
-                // 第一轮：只记待确认，设备栏与链路状态都不动；第二轮仍不在才真掉线。
                 if !st.offlinePending {
                     st.offlinePending = true
                     if st.hasUSB && !sn.contains(":") { st.usbDropPending = true }
@@ -3696,6 +3752,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         st.hasWifi = true
         st.isOnline = true
         st.wifiDropPending = false
+        st.usbDropPending = false   // 总原则 2：本轮新增/恢复无线状态 → USB 不带着旧 pending 掉线
         st.offlinePending = false
         st.probeFailCount = 0
         st.probeBlockedUntil = .distantPast
