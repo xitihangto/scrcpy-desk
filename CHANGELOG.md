@@ -2,6 +2,18 @@
 
 完整历史。最新的变更在最上面，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+### v1.2.1
+
+**清理 app 包内冗余文件（不再打包安卓机器人图标与 dSYM）**
+
+修复
+
+- **app 包内只留实际用到的图标与二进制**：不再把官方包的 `bin/icon.png`（安卓机器人，无人引用）和重复的 `Resources/icon.png` 拷进 app；`swiftc -g` 生成的 `ScrcpyDesk.dSYM`（约 7MB）签名前移除，不再随包发布。包内只留 `AppIcon.icns`、`icons/scrcpy.png`、`icons/disconnected.png` 与 `bin/` 三件套（app 约 38M → 31M）。投屏窗口图标继续用 app 自己的图标。
+
+变更
+
+- README 更新网段说明与切换链路说明；主图换为 v1.2.0 真机截图并改用带版本文件名（`docs/screenshot-v1.2.0.png`，绕开 GitHub 图片缓存）。
+
 ### v1.2.0
 
 **投屏期间照常维护在线状态、修复 already connected 假连接；adb 与 scrcpy 同包（5.0.1 自带 37.0.1）；投屏方式开关图标配色**
