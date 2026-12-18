@@ -2,6 +2,22 @@
 
 完整历史。最新的变更在最上面，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+### v1.2.0
+
+**投屏期间照常维护在线状态、修复 already connected 假连接；adb 与 scrcpy 同包（5.0.1 自带 37.0.1）；投屏方式开关图标配色**
+
+修复
+
+- **投屏期间恢复在线状态两拍更新**：`checkUSBWifi` 不再整段跳过投屏时段，presence 状态与两拍确认照常更新，仅跳过会重启 adbd 的 USB→Wi-Fi 主动探测（`adb tcpip`）；Wi-Fi 断了/恢复能正常识别并触发自动重连，破坏性主动操作保护保持不变。
+- **already connected 假连接**：新增 `connectAdbVerified`（`tryAdbConnect` / `retryOfflineWireless` 共用），`adb connect` 后核验设备列表真的进入 `device`；若回 `already connected` 但列表仍是 `offline`，先 `disconnect` 清掉失效条目再重连一次，避免误判失败进退避或反复 `tcpip`。
+
+变更
+
+- **adb 改用官方 scrcpy 5.0.1 包自带 37.0.1**：安装/发布脚本直接从同一个 5.0.1 包拷贝 adb，与 scrcpy 同包同构建；移除 `ADB_VERSION` 与 3.3.3 包 36.0.0 的混搭逻辑。
+- **投屏方式开关图标配色**：USB / Wi-Fi 图标随档位变化，选中侧保留原色（USB 琥珀 #EB9933 / Wi-Fi 蓝紫 #5C6BF2），未选中侧白色 85%，切换带 0.2s 渐变动画。
+- 「🧹 已断开失效的 adb 连接」清理日志降为 debug，只写 `debug.log`，不再上屏。
+- 版本号 1.1.3 → 1.2.0（本次为跳跃号，后续恢复常规）。
+
 ### v1.1.3
 
 **在线状态两拍确认、设备栏日志按「上屏行差异」输出；初始化与重新探测合并为唯一总流程**
