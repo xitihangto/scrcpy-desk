@@ -73,13 +73,13 @@ swiftc \
   -target "$ARCH-apple-macos15.0" \
   -o "$BIN/ScrcpyDesk" \
   $(find "$ROOT/Sources" -name '*.swift' | sort)
+# 调试符号（dSYM）不随 app 包发布
+rm -rf "$BIN/ScrcpyDesk.dSYM"
 
 echo "== 打包资源"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 [ -f "$ROOT/Resources/AppIcon.icns" ] && cp "$ROOT/Resources/AppIcon.icns" "$RES/AppIcon.icns" || true
-[ -f "$ROOT/Resources/icon.png" ] && cp "$ROOT/Resources/icon.png" "$RES/icon.png" || true
 cp "$VENDOR/scrcpy" "$VENDOR/adb" "$VENDOR/scrcpy-server" "$RES/bin/"
-[ -f "$VENDOR/icon.png" ] && cp "$VENDOR/icon.png" "$RES/bin/" || true
 chmod 755 "$RES/bin/scrcpy" "$RES/bin/adb" "$RES/bin/scrcpy-server"
 
 # scrcpy 5.0.1 的 SCRCPY_ICON_DIR（目录）：约定放 scrcpy.png（程序图标）+ disconnected.png（断线图标）
@@ -88,7 +88,8 @@ chmod 755 "$RES/bin/scrcpy" "$RES/bin/adb" "$RES/bin/scrcpy-server"
 # ⛔ scrcpy.png **必须用 app 自己的图标**（$ROOT/Resources/icon.png），
 #    不能用 $VENDOR/icon.png —— 那是 scrcpy 自带的**安卓机器人**，拿它当图标等于没换
 #    （2026-12-16 用户真机发现的：第一版就是拷错了源，窗口图标一直是机器人）。
-#    win 端 build.sh 从一开始就用 Resources/icon.png，是对的。
+# 2026-12-18：包里只留实际会用到的图标 —— AppIcon.icns（Dock）、icons/scrcpy.png 与
+#    icons/disconnected.png（scrcpy 窗口）；Resources/icon.png 和 bin/icon.png 不再进包。
 mkdir -p "$RES/icons"
 [ -f "$ROOT/Resources/icon.png" ] && cp "$ROOT/Resources/icon.png" "$RES/icons/scrcpy.png" || true
 [ -f "$VENDOR/disconnected.png" ] && cp "$VENDOR/disconnected.png" "$RES/icons/" || true
