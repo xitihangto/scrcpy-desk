@@ -5,7 +5,7 @@
 把日常用 scrcpy 的那套命令行（插线读 IP → 切无线 → 调画质 → 投屏）包成图形界面，点两下就能用。
 自用工具，不联网、不统计、不自动更新。
 
-![Scrcpy Desk 主界面](docs/screenshot.png)
+![Scrcpy Desk 主界面](docs/screenshot.png?v=1.2.0)
 
 ## 这是什么
 
