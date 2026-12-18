@@ -4305,13 +4305,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// 扫描期连一台设备并把参数读齐。读不到 SN 最多**再试 2 次**（共 3 次尝试）——
+    /// 扫描期连一台设备并把参数读齐。读不到 SN 最多**再试 1 次**（共 2 次尝试）——
     /// 识别阶段已经不再兜底，扫描期是唯一机会，首次 connect 偶发失败不能直接算连不上。
+    /// 2026-12-19 用户定：重试 3→2 次，每次 adb connect 超时 3→2 秒（只动这里，其它超时不变）。
     private func connectAndFetchMeta(addr: String)
         -> (brand: String, model: String, android: String, sn: String, market: String, isTV: Bool) {
         var meta = (brand: "", model: "", android: "", sn: "", market: "", isTV: false)
-        for attempt in 1...3 {
-            let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbProbe)
+        let connectTimeout: TimeInterval = 2
+        for attempt in 1...2 {
+            let cr = Shell.run(adbBin, ["connect", addr], timeout: connectTimeout)
             let connected = cr.output.lowercased().contains("connected to")
             if attempt > 1 {
                 debugLog("[扫描重试] \(addr) 第 \(attempt - 1) 次 connect=\(connected)")
@@ -4322,12 +4324,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if connected, waitForAdbOnline(addr, timeout: 1.2) {
                 meta = fetchMeta(serial: addr)
                 if !meta.sn.isEmpty { return meta }
-                debugLog("[扫描] \(addr) 已在线但读不到 SN（第 \(attempt)/3 次尝试）")
+                debugLog("[扫描] \(addr) 已在线但读不到 SN（第 \(attempt)/2 次尝试）")
             } else {
-                debugLog("[扫描] \(addr) 未进入 device 状态（第 \(attempt)/3 次尝试）")
+                debugLog("[扫描] \(addr) 未进入 device 状态（第 \(attempt)/2 次尝试）")
             }
             _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
-            if attempt < 3 { Thread.sleep(forTimeInterval: 0.3) }
+            if attempt < 2 { Thread.sleep(forTimeInterval: 0.3) }
         }
         return meta
     }
