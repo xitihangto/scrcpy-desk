@@ -535,6 +535,10 @@ struct ContentView: View {
     @State private var rowHeights: [Int: CGFloat] = [:]
     /// 右栏当前滚动量（只用来决定工具栏要不要投影）
     @State private var rightScrollOffset: CGFloat = 0
+    /// 窗口真实标题栏高度（由 TitlebarProbe 现场量，别写死 32）。
+    /// 同一个系统上，新 SDK 编译的包与旧 SDK 编译的包标题栏高度/分隔线就不一样，
+    /// 详见 body 里标题栏 overlay 的注释。
+    @State private var titlebarHeight: CGFloat = 32
 
     private let sizeLabels = ["原生", "1920", "1600", "1280", "1024"]
     private let sizeValues = ["0", "1920", "1600", "1280", "1024"]
@@ -567,16 +571,24 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .top) {
-            // 标题栏（红绿灯那一行）统一底色，并在下方画一条分割线
+            // 标题栏（红绿灯那一行）统一底色，并在下方画一条分割线。
+            // ⚠️ 高度必须用窗口量出来的真实标题栏高度，别写死 32：
+            //    用旧 SDK（macOS 15）编译的发布包在 macOS 26/27 上走「兼容外观」，
+            //    标题栏更矮且系统自己画一条分隔线；写死 32 就会露出「系统线 + 空隙 + 自绘线」
+            //    两条横线（v1.2.1 CI 发布包实测）。
             VStack(spacing: 0) {
                 Color(nsColor: .windowBackgroundColor)
-                    .frame(height: 32)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                    .frame(height: titlebarHeight)
+                if titlebarHeight > 0 {
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                }
                 Spacer(minLength: 0)
             }
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
         }
+        // 量真实标题栏高度（并关掉系统自带的分隔线，避免和自绘的叠成两条）
+        .background(TitlebarProbe { titlebarHeight = $0 })
         // ⚠️ 「已选」胶囊的冒泡**必须画在最后**（最外层）——
         // 画在胶囊身上会被设备栏卡片的圆角裁剪和滚动容器截断。详见 PickedTipLayer。
         .overlay(alignment: .topLeading) { PickedTipLayer() }
@@ -1910,6 +1922,64 @@ struct ShortcutTile: View {
             .onHover { inside in hovering = inside }
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 标题栏高度探针
+
+/// 把窗口真实标题栏高度报给 SwiftUI，并关掉系统自带的分隔线。
+///
+/// 为什么不能写死：SwiftUI WindowGroup 的内容会铺到标题栏底下，自绘标题栏的高度
+/// 必须跟系统一致。app 用不同版本的 SDK 编译，在同一个系统上的标题栏外观不同
+/// （macOS 27 SDK = 透明无系统分隔线；macOS 15 SDK 编译的在 macOS 26/27 上走兼容外观，
+/// 更矮且系统自带分隔线）—— 写死 32pt 在兼容外观下就会和系统线错开成两条。
+struct TitlebarProbe: NSViewRepresentable {
+    var onChange: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let v = ProbeView()
+        v.onChange = onChange
+        return v
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    final class ProbeView: NSView {
+        var onChange: ((CGFloat) -> Void)?
+        private var last: CGFloat = -1
+        private var observing = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let win = window else { return }
+            // 系统分隔线交给自绘的那条，避免兼容外观下叠成两条线
+            win.titlebarSeparatorStyle = .none
+            if !observing {
+                observing = true
+                let c = NotificationCenter.default
+                for name in [NSWindow.didResizeNotification,
+                             NSWindow.didEnterFullScreenNotification,
+                             NSWindow.didExitFullScreenNotification] {
+                    c.addObserver(self, selector: #selector(refresh), name: name, object: win)
+                }
+            }
+            refresh()
+        }
+
+        @objc private func refresh() {
+            guard let win = window else { return }
+            // 全屏时标题栏自动隐藏，不画自绘标题栏
+            let h: CGFloat = win.styleMask.contains(.fullScreen)
+                ? 0
+                : max(0, win.frame.height - win.contentLayoutRect.height)
+            guard abs(h - last) > 0.5 else { return }
+            last = h
+            DispatchQueue.main.async { [weak self] in self?.onChange?(h) }
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
     }
 }
 
