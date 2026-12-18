@@ -72,5 +72,5 @@ echo
 echo "下一步："
 echo "  1) 补 CHANGELOG.md 里 v${VER} 的内容，再把摘要加到 README 的「更新日志」小节"
 echo "  2) ./scripts/build.sh && ./scripts/install.sh"
-echo "  3) 换 docs/screenshot.png（界面有变化时，用用户自己的截图）"
+echo "  3) 换 docs/screenshot-<版本>.png（界面有变化时，用用户自己的截图，并更新 README 链接）"
 echo "  4) git tag -a v${VER} -m \"Scrcpy Desk v${VER}\" && git push && git push origin v${VER}"

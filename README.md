@@ -5,7 +5,7 @@
 把日常用 scrcpy 的那套命令行（插线读 IP → 切无线 → 调画质 → 投屏）包成图形界面，点两下就能用。
 自用工具，不联网、不统计、不自动更新。
 
-![Scrcpy Desk 主界面](docs/screenshot.png?v=1.2.0)
+![Scrcpy Desk 主界面](docs/screenshot-v1.2.0.png)
 
 ## 这是什么
 
@@ -273,7 +273,7 @@ ScrcpyDesk/
 ├── Resources/                # Info.plist、AppIcon.icns、icon.png
 ├── design/                   # 图标生成脚本与预览
 ├── scripts/                  # fetch-scrcpy / build / install / bump / check-readme
-├── docs/screenshot.png
+├── docs/screenshot-v1.2.0.png
 └── .github/workflows/        # tag 推送时自动构建并上传 release 资产
 ```
 
