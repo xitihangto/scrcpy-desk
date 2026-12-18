@@ -946,15 +946,18 @@ struct ContentView: View {
                     .offset(x: knobOffset)
                     .animation(.spring(response: 0.26, dampingFraction: 0.78), value: knobOffset)
 
-                // 两侧图标（在上层）。颜色取设备栏的：USB 用琥珀、WiFi 用蓝紫。
+                // 两侧图标（在上层）。2026-12-18 用户定：
+                // 选中侧图标保留各自原色（USB 琥珀 / WiFi 蓝紫），未选中侧图标用 85% 白色（2026-12-18 调淡）。
                 // 位置与圆心同一个偏移量 → 图标正好在圆内居中。
                 Image(systemName: "cable.connector")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.amber)
+                    .foregroundStyle(mode == .usb ? Theme.amber : Color.white.opacity(0.85))
+                    .animation(.easeInOut(duration: 0.2), value: mode)
                     .offset(x: -travel)
                 Image(systemName: "wifi")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(mode == .wifi ? Theme.accent : Color.white.opacity(0.85))
+                    .animation(.easeInOut(duration: 0.2), value: mode)
                     .offset(x: travel)
             }
             .frame(width: trackW, height: trackH)
