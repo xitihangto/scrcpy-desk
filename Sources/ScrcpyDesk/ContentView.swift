@@ -1543,7 +1543,7 @@ struct ContentView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 20)
-                Text("编码").font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
+                Text("编码").font(.system(size: 12.5)).frame(width: 52, alignment: .leading)   // 原宽 74 的 70%
                 // 界面只给两档（2026-12-16 用户定：选择过多不是好事，VP 系列兼容性也不好）。
                 // VP8 纯后台兜底 —— 只有连 H.264 都不支持的设备才会走到，见 AppModel.appCodecs。
                 GlassSegmented(items: [SegItem(id: "h264", label: "H.264"),
@@ -1576,7 +1576,7 @@ struct ContentView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 20)
-            Text(label).font(.system(size: 12.5)).frame(width: 74, alignment: .leading)
+            Text(label).font(.system(size: 12.5)).frame(width: 52, alignment: .leading)     // 原宽 74 的 70%
             content()
         }
         .padding(.horizontal, 12)
