@@ -1834,7 +1834,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         let ip = dev.serial.contains(":")
             ? String(dev.serial.split(separator: ":").first ?? "")
             : ""
+            let tf = Date()
             let meta = fetchMeta(serial: dev.serial)
+            let fetchMs = Date().timeIntervalSince(tf) * 1000
             guard !meta.brand.isEmpty || !meta.model.isEmpty || !meta.sn.isEmpty else {
                 // ⚠️ **只进隐式日志，绝不写界面日志区**（2026-12-14 用户定）：
                 // 读不到任何东西时下一轮还会再试，2 秒一轮写进显式日志就是刷屏。
@@ -1845,9 +1847,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     // 身份与地址两种 key 都记一份：轮询里无线设备是按地址进来的
                     metaSettled.insert(dev.serial)
                     metaSettled.insert(deviceKey(dev))
-                    debugLog("[识别] \(displayAddr(dev.serial)) 连续 2 次什么都读不到（连 SN 都没有），不再补识别")
+                    debugLog(String(format: "[识别] %@ 连续 2 次什么都读不到（连 SN 都没有），不再补识别（getprop %.0fms）",
+                                    displayAddr(dev.serial), fetchMs))
                 } else {
-                    debugLog("[识别] \(displayAddr(dev.serial)) 型号读取失败，下一轮再试（连续 \(n)/2）")
+                    debugLog(String(format: "[识别] %@ 型号读取失败，下一轮再试（连续 %d/2，getprop %.0fms）",
+                                    displayAddr(dev.serial), n, fetchMs))
                 }
                 continue
             }
@@ -1874,7 +1878,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             identifiedSerials.insert(sn)
             // 「已识别 xxx」不再单独输出：信息会在「列表加入已识别设备」那一行体现，
             // 连续两行同样内容对用户是重复噪音。
-            debugLog("[识别] \(sn) → \(meta.brand) \(meta.model) / \(meta.market) / Android \(meta.android)")
+            debugLog("[识别] \(sn) → \(meta.brand) \(meta.model) / \(meta.market) / Android \(meta.android)（getprop \(Int(fetchMs))ms）")
         }
     }
 
@@ -4312,8 +4316,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         -> (brand: String, model: String, android: String, sn: String, market: String, isTV: Bool) {
         var meta = (brand: "", model: "", android: "", sn: "", market: "", isTV: false)
         let connectTimeout: TimeInterval = 2
+        let t0 = Date()
         for attempt in 1...2 {
+            let tc = Date()
             let cr = Shell.run(adbBin, ["connect", addr], timeout: connectTimeout)
+            let connectMs = Date().timeIntervalSince(tc) * 1000
             let connected = cr.output.lowercased().contains("connected to")
             if attempt > 1 {
                 debugLog("[扫描重试] \(addr) 第 \(attempt - 1) 次 connect=\(connected)")
@@ -4321,14 +4328,36 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // ⚠️ 2026-12-17 修：15:09 启动实测出现过「connect=connected to」后立刻 fetchMeta
             //    读不到 SN（设备还没稳定进入 device 状态）。先等 adb 真正 online 再读参数，
             //    避免初始化扫描漏掉 WiFi、只剩 USB 上屏。
-            if connected, waitForAdbOnline(addr, timeout: 1.2) {
-                meta = fetchMeta(serial: addr)
-                if !meta.sn.isEmpty { return meta }
-                debugLog("[扫描] \(addr) 已在线但读不到 SN（第 \(attempt)/2 次尝试）")
+            var waitMs = 0.0
+            var metaMs = 0.0
+            if connected {
+                let tw = Date()
+                let online = waitForAdbOnline(addr, timeout: 1.2)
+                waitMs = Date().timeIntervalSince(tw) * 1000
+                if online {
+                    let tm = Date()
+                    meta = fetchMeta(serial: addr)
+                    metaMs = Date().timeIntervalSince(tm) * 1000
+                    if !meta.sn.isEmpty {
+                        let totalMs = Date().timeIntervalSince(t0) * 1000
+                        debugLog(String(format: "[扫描确认] %@ 第 %d 次成功：connect %.0fms、等online %.0fms、getprop %.0fms，合计 %.0fms（SN=%@ model=%@ market=%@ android=%@ isTV=%@）",
+                                        addr, attempt, connectMs, waitMs, metaMs, totalMs,
+                                        meta.sn, meta.model, meta.market, meta.android, meta.isTV ? "true" : "false"))
+                        return meta
+                    }
+                    debugLog(String(format: "[扫描] %@ 已在线但读不到 SN（第 %d/2 次尝试，connect %.0fms、等online %.0fms、getprop %.0fms）",
+                                    addr, attempt, connectMs, waitMs, metaMs))
+                } else {
+                    debugLog(String(format: "[扫描] %@ 未进入 device 状态（第 %d/2 次尝试，connect %.0fms、等online %.0fms）",
+                                    addr, attempt, connectMs, waitMs))
+                }
             } else {
-                debugLog("[扫描] \(addr) 未进入 device 状态（第 \(attempt)/2 次尝试）")
+                debugLog(String(format: "[扫描] %@ 未进入 device 状态（第 %d/2 次尝试，connect %.0fms，connected=false）",
+                                addr, attempt, connectMs))
             }
+            let td = Date()
             _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+            debugLog(String(format: "[扫描清理] %@ disconnect %.0fms", addr, Date().timeIntervalSince(td) * 1000))
             if attempt < 2 { Thread.sleep(forTimeInterval: 0.3) }
         }
         return meta
@@ -4900,15 +4929,15 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 已经有结论就不查（快判据 hdmi/characteristics 已命中）。
         let key = serialAlias[serial] ?? serial
         if presence[key]?.isTV == true || presence[serial]?.isTV == true {
-            debugLog("[电视判定] \(serial) 快判据命中 → TV（无需 features）")
+            debugLog("[电视判定] \(serial) 快判据命中 → TV（无需 features，0ms）")
             return
         }
         let t0 = Date()
         let out = Shell.run(adbBin, ["-s", serial, "shell",
             "pm list features | grep -E 'leanback|live_tv|television'"],
             timeout: Timeout.adbProbe).output.lowercased()
-        let cost = Date().timeIntervalSince(t0)
-        debugLog(String(format: "[电视判定] %@ features 补查耗时 %.3fs → %@", serial, cost,
+        let costMs = Date().timeIntervalSince(t0) * 1000
+        debugLog(String(format: "[电视判定] %@ features 补查耗时 %.0fms → %@", serial, costMs,
                         out.isEmpty ? "(无命中)" : out.replacingOccurrences(of: "\n", with: " ")))
         guard !out.isEmpty else { return }
         // 写回总参数
@@ -4981,7 +5010,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                         // 而扫描/识别出来的顺序是"按 IP 扫到的顺序"。上屏第一帧用扫描序，
                         // 2 秒后轮询用 adb 序 → 用户会看到"两行突然互换，之后稳定"。
                         // 这里先按 adb 序重排一次，保证第一帧就和后续轮询一致。
+                        let tAdb = Date()
                         let adbOrder = Self.adbDevices(self.adbBin).map { $0.serial }
+                        self.debugLog(String(format: "[收尾] adb devices 重排耗时 %.0fms", Date().timeIntervalSince(tAdb) * 1000))
                         var ordered: [Device] = []
                         for s in adbOrder {
                             if let d = pruned.first(where: { $0.serial == s }) { ordered.append(d) }
@@ -5544,7 +5575,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 隐式调试日志：只写文件（~/Library/Logs/ScrcpyDesk/debug.log），**绝不进界面**。
     /// 开发排查用，平时可少写；界面日志请用 append()。
     func debugLog(_ line: String) {
-        let ts = Self.stamp()
+        // 2026-12-19：时间戳精确到毫秒（排查参数确认/扫描各步耗时用）
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let ts = f.string(from: Date())
         let text = "[\(ts)] \(line)\n"
         guard let data = text.data(using: .utf8) else { return }
         let url = Paths.debugLog
