@@ -920,7 +920,7 @@ struct ContentView: View {
     ///
     /// 几何（2026-12-15 用户定）：
     /// · 胶囊宽 = 两个圆的直径 **再多 6px**（trackW = 2 × knob + 6）；
-    /// · 圆停在最边上时，距胶囊左右边缘**各留 1px**（inset = 1）；
+    /// · 圆停在最边上时，距胶囊左右边缘**各留 2px**（inset = 2，与上下边距一致；2026-12-19 用户反馈左右 1px 太贴边）；
     /// · 图标与圆心**用同一个偏移量**（travel），所以胶囊再宽图标也照样在圆内居中。
     private struct LinkModeSwitch: View {
         let mode: LinkMode
@@ -928,10 +928,10 @@ struct ContentView: View {
         @State private var knobOffset: CGFloat = 0
 
         private let knob: CGFloat = 20
-        private let inset: CGFloat = 1          // 圆距胶囊左右边缘的间距
+        private let inset: CGFloat = 2          // 圆距胶囊左右边缘的间距（与上下边距 2px 一致）
         private var trackW: CGFloat { knob * 2 + 6 }
         private let trackH: CGFloat = 24
-        /// 圆心离胶囊中心的距离：半个胶囊宽 − 半个圆 − 1px 边距
+        /// 圆心离胶囊中心的距离：半个胶囊宽 − 半个圆 − 2px 边距
         private var travel: CGFloat { trackW / 2 - knob / 2 - inset }
 
         var body: some View {
