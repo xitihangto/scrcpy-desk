@@ -1730,8 +1730,8 @@ struct PickedCapsuleStyle: ButtonStyle {
         @State private var tipTask: Task<Void, Never>?
 
         /// 冒泡延迟（秒）。系统自带的 `.help()` 延迟太久（实测要等一两秒），
-        /// 2026-12-14 用户要求「和 win 一样」—— Windows 原生 title 冒泡的默认延迟是 0.5 秒。
-        private static let tipDelay: TimeInterval = 0.5
+        /// 2026-12-20 用户要求从 0.5 秒缩短到 0.2 秒。
+        private static let tipDelay: TimeInterval = 0.2
 
         var body: some View {
             // ⚠️ 文字**恒为「已选」**（2026-12-14 用户定）：原来悬停时会变成「取消」，
@@ -1801,7 +1801,7 @@ struct PickedCapsuleStyle: ButtonStyle {
                 .padding(-1)
         }
 
-        /// 悬停：外圈立刻出，冒泡延迟 0.5 秒后浮出；移开立刻收。
+        /// 悬停：外圈立刻出，冒泡延迟 0.2 秒后浮出；移开立刻收。
         private func handleHover(_ inside: Bool) {
             hovering = inside
             tipTask?.cancel()
