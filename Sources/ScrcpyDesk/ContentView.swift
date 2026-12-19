@@ -27,6 +27,8 @@ enum Theme {
     static let ok     = Color(red: 0.17, green: 0.68, blue: 0.44)
     static let warn   = Color(red: 0.92, green: 0.60, blue: 0.20)
     static let bad    = Color(red: 0.87, green: 0.32, blue: 0.34)
+    // 设备栏左栏占位图标（B = SF Symbols circle.slash）的深灰：接近黑、非纯黑（与 win #3A3A3C 对齐）
+    static let offlinePlaceholder = Color(red: 0.227, green: 0.227, blue: 0.235)
     static let hairline = Color.primary.opacity(0.07)
 }
 
@@ -1377,9 +1379,10 @@ struct ContentView: View {
     /// 只是内容换成提示语。这样和"单设备/offline"三种状态视觉完全一致。
     private var emptyDeviceRow: some View {
         HStack(spacing: 8) {
-            Image(systemName: "iphone.slash")
+            // 左栏空位占位图标（2026-12-20 用户定 B = circle.slash；与设备离线行左栏同一个图标）
+            Image(systemName: "circle.slash")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.bad)
+                .foregroundStyle(Theme.offlinePlaceholder)
                 .frame(width: 18)          // 与 mergedRow 单图标时的 iconWidth 一致
             VStack(alignment: .leading, spacing: 1) {
                 Text("未检测到设备")
@@ -1427,6 +1430,7 @@ struct ContentView: View {
 
     private func mergedRow(_ m: AppModel.MergedDevice) -> some View {
         let d = m.primary
+        let offline = m.usb == nil && m.wireless == nil
         return HStack(spacing: 8) {
             // 有线在左、无线在右；只有一种连接时只显示那一个
             HStack(spacing: 6) {          // 两个图标之间留出约一个半角空格的间距
@@ -1440,10 +1444,11 @@ struct ContentView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                 }
-                if m.usb == nil && m.wireless == nil {
-                    Image(systemName: "iphone.slash")
+                if offline {
+                    // 离线行左栏与零设备兜底统一用占位图标 B = circle.slash（深灰）
+                    Image(systemName: "circle.slash")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.bad)
+                        .foregroundStyle(Theme.offlinePlaceholder)
                 }
             }
             // 单图标：固定 18pt 居中，保证所有行图标对齐
@@ -1455,10 +1460,12 @@ struct ContentView: View {
                     Text(model.displayName(for: d))
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
-                    // 名字后面标一个类别小图标：电视用显示器，其余（手机/平板）用手机
-                    Image(systemName: m.isTV ? "display" : "iphone")
+                    // 名字后面标一个类别小图标：在线时电视用显示器、其余用手机（灰）；
+                    // 离线时替换成红色斜杠图标（电视 tv.slash / 手机 iphone.slash）
+                    Image(systemName: offline ? (m.isTV ? "tv.slash" : "iphone.slash")
+                                              : (m.isTV ? "display" : "iphone"))
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(offline ? AnyShapeStyle(Theme.bad) : AnyShapeStyle(.secondary))
                 }
                 let sub = model.subtitle(for: d)
                 if !sub.isEmpty {
