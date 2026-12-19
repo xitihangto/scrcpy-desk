@@ -201,7 +201,7 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 | 只认真实网口 | 用系统硬件网口白名单 + 名字黑名单，虚拟网卡绝不会被扫 |
 | 画质参数 | 分辨率 / 码率 / 编码 / 帧率 / 静音 / 全屏 / 保持唤醒 / 启动即熄屏 |
 | 运行日志 | scrcpy 实时输出，同时落盘，每条带时间戳 |
-| 稳定性保护 | 投屏期间不探测、不断连、不重启 adb（这部分踩过坑，见 CHANGELOG） |
+| 稳定性保护 | 投屏期间只读状态观察照常；端口探测 + disconnect、自动重连、`adb tcpip` 等主动操作一律跳过（这部分踩过坑，见 CHANGELOG） |
 | 内嵌二进制 | scrcpy / adb / scrcpy-server / 图标全部打进 app 包 |
 
 ---
@@ -212,12 +212,13 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 
 | 路径 | 内容 |
 |---|---|
-| `~/Library/Application Support/ScrcpyDesk/device.json` | 上次连接的 IP / 端口 / 序列号 / 型号 |
-| `~/Library/Application Support/ScrcpyDesk/known.json` | 按序列号缓存的机型信息 |
 | `~/Library/Application Support/ScrcpyDesk/settings.json` | 画质参数 |
+| `~/Library/Application Support/ScrcpyDesk/zombie_prefixes.json` | 僵尸网段缓存（按 /24，重置 App 时清除） |
 | `~/Library/Application Support/ScrcpyDesk/last.log` | 运行日志（超过 512KB 自动裁剪） |
 
-app 内「重置 App」会清掉以上全部。
+**设备信息一律不落盘**（名、型号、SN、IP 只在内存里，重启即清空）。
+旧版本留下的 `device.json` / `known.json` 会在启动或重置时被清掉。
+app 内「重置 App」会清掉以上全部（唯一保留 app 自身位置 / 路径设置）。
 
 ---
 
@@ -291,6 +292,9 @@ scripts/fetch-scrcpy.sh --arch x86_64 --download   # Intel 包所需
 scripts/build.sh --arch x86_64
 scripts/install.sh                                 # 装到 /Applications
 ```
+
+> 每次编译后的固定收尾：先优雅退出旧实例（`osascript -e 'tell application "ScrcpyDesk" to quit'`，不强杀）→
+> `scripts/install.sh` → `open -a /Applications/ScrcpyDesk.app` 打开。
 
 二进制不进仓库（`vendor/` 与 `dist/` 已 ignore），所以**必须**先跑 `fetch-scrcpy.sh`，否则打包出来是个空壳。
 
