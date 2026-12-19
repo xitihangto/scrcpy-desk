@@ -168,6 +168,22 @@ struct DiscoveredDevice: Identifiable, Hashable {
     }
 }
 
+/// 扫描阶段「插着 USB 且有可用 WiFi」的候选（2026-12-19 用户定）。
+/// 三要素（WiFi 已开且已连 + wlan0 有 IP + 与电脑同网段）满足就记录并乐观上屏，
+/// connect 失败与否都不影响上屏；扫描期试一次 connect，假识别期再试一次。
+private struct USBWifiCandidate {
+    let sn: String
+    let usbSerial: String
+    let ip: String
+    let port: Int
+    let brand: String
+    let model: String
+    let market: String
+    let android: String
+    let isTV: Bool
+    var connected: Bool
+}
+
 struct Prefs: Codable {
     var maxSize: String = "1920"
     var bitrate: String = "8M"
@@ -675,8 +691,14 @@ final class AppModel: ObservableObject {
     /// 上一轮"设备栏行数"（合并后的行数）。行数变化也属于总变量的一部分，
     /// 单独记一份方便在误合并/漏合并时排查。
     private var lastRowCount = 0
-    /// 设备栏刚上屏后的宽限期截止时间：这段时间内不判"掉线"（adb 还没稳定下来）
-    private var dropGraceUntil: Date = .distantPast
+    /// 本轮扫描中已由 USB 预检处理过的 IP：串行 TCP 确认时跳过，避免重复 connect
+    private var scanUSBWifiSkipIPs = Set<String>()
+    /// 扫描期 USB WiFi 首次 connect 失败的候选：假识别阶段再试一次
+    private var pendingUSBWifiRetry: [USBWifiCandidate] = []
+    /// 上屏第一帧之后的第一轮完整轮询（2 秒）走特殊保护（2026-12-19 用户定）：
+    /// 后台轮询照常、待确认照记，但本轮 UI 日志完全静音、且不踢任何单个在线状态（USB / WiFi 分开算）；
+    /// 消费一次后自动清除，下一轮恢复正常（真掉线再踢）。
+    private var specialPollPending = false
     /// 设备栏上屏变化日志基线：上一帧实际提交给界面的设备行快照。
     /// 日志统一由 syncDeviceRowLogs() 在同一帧比较上一帧/本帧产生。
     private var rowLogPrev: [RowLogSnap] = []
@@ -1484,6 +1506,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 上一轮没跑完就直接放弃本轮：宁可少查一次设备，也不能把队列堵死。
         guard !isPolling else { return }
         isPolling = true
+        // 上屏第一帧后的第一轮完整轮询：特殊保护（消费一次后自动清除）
+        let isSpecialPoll = specialPollPending
+        specialPollPending = false
+        if isSpecialPoll { debugLog("[保护轮询] 上屏第一帧后的第一轮轮询走特殊保护（不踢单个在线状态、UI 日志静音、照记待确认）") }
         adbQueue.async { [weak self] in
             guard let self else { return }
             defer { self.isPolling = false }
@@ -1596,7 +1622,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             let list = self.pruneDeadDevices(known)
             // 轮询顺手检查：这台 USB 设备是不是已经开了 WiFi？开了就探测一次（不再重复）
-            let needsPendingReconnect = self.checkUSBWifi(list, port: self.record?.port ?? 5555)
+            let needsPendingReconnect = self.checkUSBWifi(list, port: self.record?.port ?? 5555,
+                                                          specialPoll: isSpecialPoll)
             self.main {
                 // ⚠️ **先识别、后上屏**（2026-12-14 用户定）：新设备必须等机型信息拿全了再一起出现，
                 //    否则会先闪一个退化的型号代号（ABR-AL00）、识别完再变成真名字（HUAWEI P50）。
@@ -1626,7 +1653,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 // 若无线能在下一轮确认前连回来，设备栏就能平稳保持在线、不闪离线。
                 if needsPendingReconnect { self.retryOfflineWireless() }
                 // 设备栏上屏变化日志：只在提交设备栏的同一帧按行差异输出
-                self.syncDeviceRowLogs()
+                self.syncDeviceRowLogs(silent: isSpecialPoll)
             }
         }
     }
@@ -2229,6 +2256,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
+        scanUSBWifiSkipIPs.removeAll()
+        pendingUSBWifiRetry = []
+        specialPollPending = false
         if isInitial {
             warmingUp = true
             scanPhase = "正在预热，请稍后"
@@ -2697,7 +2727,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 在 UI 提交设备栏的同一帧比较「上一帧设备栏 vs 本帧设备栏」，差异直接 append 显式日志。
     /// 只认上屏行差异，与后台 presence / pending / 握手 / 探测过程完全切断。
     /// 必须在主线程调用（appendForce 同步写入 @Published log，与 @Published devices 同帧）。
-    private func syncDeviceRowLogs() {
+    private func syncDeviceRowLogs(silent: Bool = false) {
         // 扫描 / 补满 / 识别 / 重新探测 / 预热阶段：设备栏视作 0 行，只重置基线不产日志
         if scanRunning || redetecting || identifying || progressFilling || warmingUp {
             rowLogPrev = []
@@ -2773,6 +2803,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if p.online { lines.append("检测到 \(p.title) 已离线") }
         }
         rowLogPrev = curr
+        if silent {
+            debugLog("[保护轮询] 本轮 UI 日志静音（差异 \(lines.count) 行不输出、不补发）")
+            return
+        }
         for l in lines { appendForce(l) }
     }
 
@@ -3388,18 +3422,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 轮询里调用：对"还没探测过"的 USB 设备读一次 wlan0。
     /// 读到 IP 说明它开了 WiFi → 走一次 tcpip + connect 把它接上；
     /// 读不到说明没开，什么都不做（下轮再看）。探测成功的设备记进 usbWifiProbed，不再重复。
-    private func checkUSBWifi(_ list: [Device], port: Int) -> Bool {
+    private func checkUSBWifi(_ list: [Device], port: Int, specialPoll: Bool = false) -> Bool {
         // 扫描 / 识别 / 重新探测期间不跑变化检测：那时设备状态还没确定，
         // 跑出来的"掉线 / 切换"提示都是错的（固定流程：扫描阶段只报进度，不报设备状态）。
-        // 扫描 / 识别 / 重新探测期间、以及上屏后的宽限期内，**整个检测都不做** ——
-        // 既省掉无意义的计算，也避免旧状态被提前改写（否则 2 秒后第一轮仍会误报掉线）。
         // ⚠️ 投屏期间不再整段跳过：presence 两拍确认必须照常运行（与未投屏时同一总原则），
         //    只有会破坏投屏链路的主动操作（下面是 ③ 的 adb tcpip）才跳过。
         guard !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return false }
-        guard Date() >= dropGraceUntil else {
-            debugLog("[USB状态] 上屏宽限期内，跳过本轮检测")
-            return false
-        }
         var needsPendingReconnect = false
 
         // 设备整条从 adb 列表消失、但 USB 总线上还在（握手中）时，USB 可以继续按握手保持，
@@ -3407,6 +3435,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         func applyWifiMiss(_ st: inout DevicePresence, key: String) {
             guard st.hasWifi else {
                 st.wifiDropPending = false
+                return
+            }
+            if specialPoll {
+                st.wifiDropPending = true
+                debugLog("[保护轮询] \(key) 无线本轮不在 adb 里（待确认照记，不踢）")
                 return
             }
             if st.wifiDropPending {
@@ -3427,6 +3460,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         func applyUsbMiss(_ st: inout DevicePresence, key: String, reason: String) {
             guard st.hasUSB else {
                 st.usbDropPending = false
+                return
+            }
+            if specialPoll {
+                st.usbDropPending = true
+                debugLog("[保护轮询] \(key) USB 本轮不满足在线条件（\(reason)，待确认照记，不踢）")
                 return
             }
             if st.usbDropPending {
@@ -3497,7 +3535,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if usbKeep {
                 st.usbDropPending = false
             } else if hadUSB {
-                if lockNewState {
+                if specialPoll {
+                    usbNow = true
+                    st.usbDropPending = true
+                    debugLog("[保护轮询] \(key) USB 本轮不满足在线条件（\(usbMissReason)，待确认照记，不踢）")
+                } else if lockNewState {
                     usbNow = true
                     st.usbDropPending = false
                     debugLog("[USB状态] \(key) 本轮新增状态锁定 → USB 暂不下线")
@@ -3520,7 +3562,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             if wifiRaw {
                 st.wifiDropPending = false
             } else if hadWifi {
-                if lockNewState {
+                if specialPoll {
+                    wifiNow = true
+                    st.wifiDropPending = true
+                    debugLog("[保护轮询] \(key) 无线本轮不在 adb 里（待确认照记，不踢）")
+                } else if lockNewState {
                     wifiNow = true
                     st.wifiDropPending = false
                     debugLog("[USB状态] \(key) 本轮新增状态锁定 → 无线暂不掉线")
@@ -3657,6 +3703,14 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 //    能无限保持的「USB 握手」已在上面 recheck 分支覆盖（adb 可见 + 总线确认）。
                 //    第一轮只记待确认，设备栏与链路状态都不动；第二轮仍不在才真掉线。
                 let sn = !st.serial.isEmpty ? st.serial : key
+                if specialPoll {
+                    st.offlinePending = true
+                    if st.hasUSB && !sn.contains(":") { st.usbDropPending = true }
+                    if st.hasWifi { st.wifiDropPending = true }
+                    presence[key] = st
+                    debugLog("[保护轮询] \(key) 本轮完全不在 adb 里（待确认照记，不踢）")
+                    continue
+                }
                 if !st.offlinePending {
                     st.offlinePending = true
                     if st.hasUSB && !sn.contains(":") { st.usbDropPending = true }
@@ -4137,6 +4191,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         lastReviveOrphanKey = ""      // 日志去重键也归零，重新探测后照常打「开始扫描」
         pendingUnreachable = []
         pendingVerified = []
+        scanUSBWifiSkipIPs.removeAll()
+        pendingUSBWifiRetry = []
+        specialPollPending = false
         wiredFallback = false
         wiredReason = ""
         wakeHint = false
@@ -4424,6 +4481,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         pendingUSBDevices = []
         pendingUnreachable = []
         pendingVerified = []
+        scanUSBWifiSkipIPs.removeAll()
+        pendingUSBWifiRetry = []
+        specialPollPending = false
         scanStartAt = Date()
         rawScanned = 0
         display75At = nil
@@ -4479,6 +4539,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             var usbDevs: [Device] = []
             // 本轮 USB 设备的**读到的 SN**（读不到才退回 adb 序列号），供后面无线侧判重用。
             var usbReadSNs = Set<String>()
+            // USB 设备及其已读到的参数：USB 元数据读完后马上做一次 WiFi 三要素预检
+            var usbMetaDevs: [(dev: Device, sn: String, brand: String, model: String,
+                               market: String, android: String, isTV: Bool)] = []
             for d in preList where d.isUSB && d.online {
                 let meta = self.fetchMeta(serial: d.serial)
                 let sn = meta.sn.isEmpty ? d.serial : meta.sn
@@ -4494,12 +4557,78 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     st.isOnline = true
                     self.presence[sn] = st
                 }
-                usbDevs.append(Device(serial: d.serial, state: "device", model: meta.model, isUSB: true))
+                let usbDev = Device(serial: d.serial, state: "device", model: meta.model, isUSB: true)
+                usbDevs.append(usbDev)
+                usbMetaDevs.append((d, sn, meta.brand, meta.model, meta.market, meta.android, meta.isTV))
                 // 收尾的 identifyOnline 不必再读一遍（它在主线程上跑）
                 self.identifiedThisSession.insert(d.serial)
                 self.debugLog("[识别] USB \(d.serial) → \(meta.brand) \(meta.model)（hasUSB=true）")
             }
             self.main { self.pendingUSBDevices = usbDevs }
+
+            // USB WiFi 预检（2026-12-19 用户定）：对每台插着 USB 的设备做一次
+            // 「WiFi 已开且已连 + wlan0 有 IP + 与电脑同网段」三要素检查。
+            // 满足 → 记住 IP（后续串行 WiFi 确认跳过该 IP），先乐观标记 WiFi 在线，
+            // 并在扫描期尝试 connect 一次（失败不重试，不灰心，假识别阶段再试一次，
+            // 无论成败只要三要素满足照样乐观上屏，由保护轮询兑底）。
+            var usbWifiCands: [USBWifiCandidate] = []
+            if !usbMetaDevs.isEmpty {
+                let lanPrefixes = Set(LocalNetwork.lanIPv4s().map {
+                    $0.ip.split(separator: ".").dropLast().joined(separator: ".")
+                })
+                for u in usbMetaDevs {
+                    guard self.wifiConnected(serial: u.dev.serial) else {
+                        self.debugLog("[扫描USB-WiFi] \(u.dev.serial) 未连接 WiFi，跳过")
+                        continue
+                    }
+                    let ip = self.fetchWlanIP(serial: u.dev.serial)
+                    guard !ip.isEmpty else {
+                        self.debugLog("[扫描USB-WiFi] \(u.dev.serial) 已连 WiFi 但 wlan0 没 IP，跳过")
+                        continue
+                    }
+                    let prefix = ip.split(separator: ".").dropLast().joined(separator: ".")
+                    guard lanPrefixes.contains(prefix) else {
+                        self.debugLog("[扫描USB-WiFi] \(u.dev.serial) 的 \(ip) 与本机不同网段，跳过")
+                        continue
+                    }
+                    let addr = "\(ip):\(port)"
+                    let t0 = Date()
+                    self.scanUSBWifiSkipIPs.insert(ip)
+                    self.pinAlias(sn: u.sn, addr: addr)
+                    self.lastKnownIsTV[addr] = u.isTV
+                    var st = self.presence[u.sn] ?? DevicePresence()
+                    st.hasWifi = true
+                    st.isOnline = true
+                    st.lastIP = ip
+                    if st.serial.isEmpty { st.serial = u.sn }
+                    self.presence[u.sn] = st
+                    // 端口未开就先 tcpip 再等端口就绪（上限 2.5s），然后只 connect 一次
+                    var opened = LocalNetwork.portOpen(ip, port, timeoutMS: 300)
+                    var didTcpip = false
+                    if !opened {
+                        didTcpip = true
+                        _ = Shell.run(self.adbBin, ["-s", u.dev.serial, "tcpip", "\(port)"],
+                                      timeout: Timeout.adbShort)
+                        let deadline = Date().addingTimeInterval(2.5)
+                        while Date() < deadline {
+                            if LocalNetwork.portOpen(ip, port, timeoutMS: 300) { opened = true; break }
+                            Thread.sleep(forTimeInterval: 0.15)
+                        }
+                    }
+                    let cr = Shell.run(self.adbBin, ["connect", addr], timeout: Timeout.adbShort)
+                    let connectedOut = cr.output.lowercased().contains("connected to")
+                    let conn = connectedOut && self.waitForAdbOnline(addr, timeout: 1.0)
+                    let costMs = Date().timeIntervalSince(t0) * 1000
+                    self.debugLog(String(format: "[扫描USB-WiFi] %@ 三要素满足 → %@（端口%@%@），扫描期 connect %@（%.0fms）",
+                                         u.dev.serial, addr, opened ? "已通" : "未通",
+                                         didTcpip ? "，已发 tcpip" : "", conn ? "成功" : "失败", costMs))
+                    usbWifiCands.append(USBWifiCandidate(
+                        sn: u.sn, usbSerial: u.dev.serial, ip: ip, port: port,
+                        brand: u.brand, model: u.model, market: u.market,
+                        android: u.android, isTV: u.isTV, connected: conn))
+                }
+                self.pendingUSBWifiRetry = usbWifiCands.filter { !$0.connected }
+            }
 
             // ① 纯 TCP 扫一遍（不做任何 adb，N 保持 USB 数不变）
             // 超时 600ms：兼顾锁屏/省电时首包慢的设备（实测锁屏时可达 465ms），
@@ -4532,7 +4661,20 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             var unreachable: [String] = []
             // 本轮**已确认**的无线设备：识别阶段直接沿用，不再对连不上的地址兜底重试。
             var verified: [DiscoveredDevice] = []
+            // USB 预检命中的 WiFi：只要拿到 IP + 三要素，connect 成功与否都乐观加入上屏列表
+            for c in usbWifiCands {
+                verified.append(DiscoveredDevice(ip: c.ip, port: c.port, serial: c.sn,
+                                                 brand: c.brand, model: c.model,
+                                                 market: c.market, android: c.android,
+                                                 state: "device"))
+                let connText = c.connected ? "成功" : "失败，先乐观上屏"
+                self.debugLog("[N] USB 设备 \(c.usbSerial) 的 WiFi \(c.ip):\(c.port) 预检命中（connect \(connText)）→ 直接加入上屏列表")
+            }
             for ip in liveHits {
+                if self.scanUSBWifiSkipIPs.contains(ip) {
+                    self.debugLog("[扫描] \(ip) 已由 USB 预检处理，跳过串行 WiFi 确认")
+                    continue
+                }
                 let addr = "\(ip):\(port)"
                 let meta = self.connectAndFetchMeta(addr: addr)
                 let sn = meta.sn
@@ -4839,6 +4981,25 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             guard let self else { return }
             // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
             guard !self.healing else { return }
+            // USB 预检候选：扫描期 connect 失败的在假识别阶段再试一次（仅一次，不重试）
+            let retries = self.pendingUSBWifiRetry
+            self.pendingUSBWifiRetry = []
+            var failedRetryAddrs = Set<String>()
+            for c in retries {
+                let addr = "\(c.ip):\(c.port)"
+                let t0 = Date()
+                let cr = Shell.run(self.adbBin, ["connect", addr], timeout: 1.5)
+                let out = cr.output.lowercased().contains("connected to")
+                let ok = out && self.waitForAdbOnline(addr, timeout: 0.6)
+                let costMs = Date().timeIntervalSince(t0) * 1000
+                if ok {
+                    self.pinAlias(sn: c.sn, addr: addr)
+                    self.debugLog(String(format: "[扫描USB-WiFi] %@ 假识别阶段第 2 次 connect 成功（%.0fms）", addr, costMs))
+                } else {
+                    failedRetryAddrs.insert(addr)
+                    self.debugLog(String(format: "[扫描USB-WiFi] %@ 假识别阶段第 2 次 connect 失败（%.0fms）→ 无线仍乐观上屏，交给保护轮询", addr, costMs))
+                }
+            }
             for dev in devs {
                 self.main {
                     self.upsert(dev)
@@ -4846,7 +5007,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     // 不再出现"识别完先闪一下无设备"。
                     self.prefillDeviceBar()
                 }
-                self.detectTVIfNeeded(serial: dev.addr)
+                // 乐观上屏但两次 connect 都没连上的无线地址：跳过 features 补查，
+                // 否则白等满 3s 超时会拖慢上屏第一帧
+                if failedRetryAddrs.contains(dev.addr) {
+                    self.debugLog("[电视判定] \(dev.addr) WiFi 尚未连上，跳过 features 补查（保持乐观上屏）")
+                } else {
+                    self.detectTVIfNeeded(serial: dev.addr)
+                }
             }
             // 纯 USB 时循环一次都不进，这里补一次预填充，保证上屏那一帧就是最终状态
             if devs.isEmpty { self.main { self.prefillDeviceBar() } }
@@ -5024,8 +5191,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                         self.identifyOnline(pruned)
                         self.scanDeviceCount = self.scanResultCount()
                     }
-                    // 上屏后给 adb 2 秒宽限期，这段时间内不判掉线（避免刚上屏就误报）
-                    self.dropGraceUntil = Date().addingTimeInterval(2.0)
+                    // 上屏第一帧后：下一轮完整轮询（2 秒）走特殊保护（不踢单个在线状态、UI 日志静音、照记待确认）
+                    self.specialPollPending = true
                     if let h = pendingHint { self.hint = h }
                     self.redetecting = false
                     self.identifying = false
