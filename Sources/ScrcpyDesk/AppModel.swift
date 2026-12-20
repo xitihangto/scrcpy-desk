@@ -526,12 +526,8 @@ final class AppModel: ObservableObject {
     private var pollScanInFlight = false
     /// 轮询网段扫描「开始扫描」日志去重键：目标数量没变就不重复打（否则 2 秒一轮刷满 debug.log）。
     private var lastPollScanSig = ""
-    /// 轮询网段扫描的**陌生设备冷却表**（2026-12-21 用户定的「短时」）：
-    /// ip → 解冻时刻。网段扫描 connect 后读到的 SN 不在设备栏里（或读不到 SN）→
-    /// 立刻断开，并把这个 IP 冷却 **60 秒**（30 轮）；冷却期内端口探测/连接都跳过这个 IP。
-    /// 60 秒后放行一次，若仍是陌生设备就再冷却 60 秒。重新探测 / 新一轮扫描 / 重置 App 清空。
-    private var foreignAddrCooldown: [String: Date] = [:]
-    private let foreignAddrCooldownSeconds: TimeInterval = 60
+    // 2026-12-21 用户定：取消陌生地址冷却表。每个轮询只试一次，读不到真实 SN 就顺延下一轮自然再试；
+    // 读到真实 SN 的新设备直接自动上屏（与网段扫描/重新探测发现效果一致）。
     /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
     /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
     private var zombiePrefixes: Set<String> = []
@@ -725,12 +721,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 轮询时判断这条 adb 记录能不能进设备栏（C 规则：非扫描时段只更新、不新增）。
+    /// 轮询时判断这条 adb 记录能不能进设备栏（2026-12-21 新规则：正常轮询也能发现新设备）。
     /// 允许的三种情况：
-    ///   ① USB 设备（插拔是唯一合法的"新增"途径）
+    ///   ① USB 设备
     ///   ② 已经认识的无线地址：地址→SN 映射存在且该 SN 在总参数里，或地址本身就是总参数的 key
     ///   ③ 该 IP 与总参数里某条记录的 lastIP 相同（掉线后又连回同一地址）
-    /// 其它一律视为"新设备"——不主动扫描就绝不让它上屏。
+    /// 正常轮询发现的新设备由 adoptWirelessBySN / pollScanLAN 先建总参数与地址→SN 映射，再走到这里自然放行；
+    /// 读不到真实 SN 的未知地址仍无法建记录，会被这里过滤掉。
     private func isKnownSerial(_ serial: String, usb: Bool) -> Bool {
         if usb { return true }
         if presence[serial] != nil { return true }
@@ -1461,12 +1458,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 负担：只在出现「不认识的无线地址」时读一次，且每个地址只核对一次。
             self.adoptWirelessBySN(rawList)
 
-            // C 规则：非扫描时段设备栏绝不新增行，只有 USB 插入可以。
-            // 认不出来的新地址直接丢掉（要发现新设备请点「重新探测」）。
+            // 2026-12-21 新规则：正常轮询也允许新增 WiFi 设备（网段扫描命中新 SN / adb 列表未知无线地址
+            // 读到真 SN 都直接建立总参数并上屏，等效于轻量发现）；读不到真实 SN 的未知地址仍会被过滤。
             let known = rawList.filter { d in
                 let key = self.deviceKey(d)
                 let ok = self.isKnownSerial(key, usb: d.isUSB) || self.isKnownSerial(d.serial, usb: d.isUSB)
-                if !ok { self.debugLog("[轮询] 忽略未认识的新设备 \(d.serial)（非扫描时段不新增，请点重新探测）") }
+                if !ok { self.debugLog("[轮询] 忽略未认识的新设备 \(d.serial)（读不到真实 SN，下一轮再试）") }
                 return ok
             }
             // ⚠️ 在途轮询也要让路：自愈成功那一刻，可能刚好有一个轮询已经发出去了，
@@ -1481,7 +1478,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let port = self.record?.port ?? 5555
             let usbConfirmedIPs = self.checkUSBWifi(list, port: port, specialPoll: isSpecialPoll)
             // 网段扫描分支在后（串联）：每轮 2 秒全量扫本机网段，排除 USB 分支已确认的 IP 等；
-            // 命中 SN 与设备栏里某台设备一致 → 补 WiFi 状态并锁定；陌生 SN 断开并冷却 60 秒。
+            // 读到真实 SN：已在设备栏 → 补 WiFi 状态并锁定；不在设备栏 → 当新设备自动上屏（WiFi，锁定）；
+            // 读不到真实 SN → 断开、下一轮再试（不设冷却）。
             self.pollScanLAN(port: port, usbConfirmedIPs: usbConfirmedIPs)
             self.main {
                 // ⚠️ **先识别、后上屏**（2026-12-14 用户定）：新设备必须等机型信息拿全了再一起出现，
@@ -1514,19 +1512,18 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// adb 列表里出现**不认识**的无线地址 → 读一次序列号核对：
-    /// 序列号命中设备栏里的已知设备就认下来（补上 WiFi 状态并锁定）；对不上就当陌生设备忽略（冷却 60 秒）。
+    /// adb 列表里出现**不认识**的无线地址 → 读一次序列号：
+    /// 序列号命中设备栏里的已知设备就补上 WiFi 状态（锁定）；读到的真实 SN 不属于现有设备，
+    /// 就当新设备自动上屏（WiFi 状态，锁定）；读不到真实 SN 时本轮不认领、下一轮再试
+    /// （2026-12-21 用户定：取消冷却表，每个轮询只试一次，读不到顺延下一轮）。
     ///
     /// ⛔ 只认「连上设备读到序列号再核对」，绝不由 IP 反查身份。
-    /// ⛔ 认不出来的地址**不删映射、不断开**（那是别人的设备或别的 app 的连接），但 60 秒内不再重复读。
+    /// ⛔ 认不出来的地址**不删映射、不断开**（那是别人的设备或别的 app 的连接）。
     ///
     /// 必须在 adbQueue 里调用（要跑 adb 命令）。
     private func adoptWirelessBySN(_ list: [Device]) {
-        let now = Date()
         let candidates = list.filter { d in
             guard !d.isUSB, d.online, d.serial.contains(":") else { return false }
-            let ip = String(d.serial.split(separator: ":").first ?? "")
-            if let until = foreignAddrCooldown[ip], now < until { return false }
             let key = deviceKey(d)
             return !isKnownSerial(key, usb: false) && !isKnownSerial(d.serial, usb: false)
         }
@@ -1538,21 +1535,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let meta = fetchMeta(serial: addr)
             let got = meta.sn
             guard !got.isEmpty else {
-                if !ip.isEmpty { foreignAddrCooldown[ip] = Date().addingTimeInterval(foreignAddrCooldownSeconds) }
-                debugLog("[WiFi认领] \(addr) 读不到序列号，本轮不认领（不断开，60 秒内不再核对）")
+                debugLog("[WiFi认领] \(addr) 读不到序列号，本轮不认领（不断开，下一轮再试）")
                 continue
             }
-            guard let key = presenceKeyForSN(got), !pendingIdentify.contains(key),
-                  let pst = presence[key],
-                  !pst.serial.isEmpty || !pst.name.isEmpty || !pst.model.isEmpty else {
-                if !ip.isEmpty { foreignAddrCooldown[ip] = Date().addingTimeInterval(foreignAddrCooldownSeconds) }
-                debugLog("[WiFi认领] \(addr) 的序列号 \(got) 不在设备栏里 → 是别的设备，不认领（60 秒内不再核对）")
-                continue
+            let existingKey = presenceKeyForSN(got)
+            let isNew = existingKey == nil
+            if let k = existingKey, k != got, let old = presence[k], presence[got] == nil {
+                presence[got] = old
+                presence.removeValue(forKey: k)
             }
-            debugLog("[WiFi认领] \(addr) 的序列号 \(got) 命中设备栏 → 补上 WiFi 状态（锁定）")
-            pinAlias(sn: got, addr: addr)
-            lastKnownIsTV[addr] = meta.isTV
-            markWifiOnline(sn: got, addr: addr)
+            upsertClaimedDevice(sn: got, addr: addr, ip: ip, port: record?.port ?? 5555,
+                                brand: meta.brand, model: meta.model, android: meta.android,
+                                market: meta.market, isTV: meta.isTV)
+            if isNew {
+                debugLog("[WiFi认领] \(addr) 的 SN \(got) 是新设备 → 自动上屏（WiFi，锁定）")
+            } else {
+                debugLog("[WiFi认领] \(addr) 的 SN \(got) 命中设备栏 → 补上 WiFi 状态（锁定）")
+            }
         }
     }
 
@@ -1563,11 +1562,45 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         return presence.first(where: { $0.value.serial == sn })?.key
     }
 
+    /// upsertClaimedDevice 把一次「扫描/认领读到了真实 SN」写入总参数：缺记录就新建（让新设备也能自动上屏），
+    /// 补齐机型/名字/电视标记，随后固化地址→SN 并标 WiFi 在线（markWifiOnline 置 wifiFresh 实现本轮锁定）。
+    private func upsertClaimedDevice(sn: String, addr: String, ip: String, port: Int,
+                                     brand: String, model: String, android: String,
+                                     market: String, isTV: Bool) {
+        guard !sn.isEmpty else { return }
+        var st = presence[sn] ?? DevicePresence()
+        if st.serial.isEmpty { st.serial = sn }
+        if !brand.isEmpty || !model.isEmpty || !market.isEmpty {
+            let kd = KnownDevice(serial: sn, brand: brand, model: model,
+                                 market: market.isEmpty ? nil : market,
+                                 android: android, lastIP: ip, lastSeen: Self.stamp(),
+                                 isTV: isTV)
+            let dn = composeDisplayName(brand: brand, model: model, market: market, fallback: "")
+            st.apply(kd, displayName: dn)
+        }
+        if st.name.isEmpty {
+            let dn = composeDisplayName(brand: st.brand, model: st.model, market: st.market, fallback: "")
+            if !dn.isEmpty {
+                st.name = dn
+            } else if !model.isEmpty {
+                st.name = model.replacingOccurrences(of: "_", with: "-")
+            } else {
+                st.name = sn
+            }
+        }
+        if !ip.isEmpty { st.lastIP = ip }
+        presence[sn] = st
+        pinAlias(sn: sn, addr: addr)
+        if !ip.isEmpty { pinAlias(sn: sn, addr: "\(ip):\(port)") }
+        lastKnownIsTV[addr] = isTV
+        pendingIdentify.remove(sn)
+        markWifiOnline(sn: sn, addr: addr)
+    }
+
     /// 轮询里的「网段扫描」分支（2026-12-21 用户定）：
     /// 每轮 2 秒扫一遍本机真实网段的 5555 端口（串联在 USB 分支之后）。
-    /// 任何一条命中，只要读到的 SN 与设备栏里的某台设备一致，就把那台设备的 WiFi 状态补上
-    /// （锁定，本轮不做待确认，下一轮才开始两拍）—— 不管它之前是纯 USB、纯无线还是离线。
-    /// 陌生 SN（不在设备栏里）/读不到 SN → 立刻断开，并把该 IP 冷却 60 秒（见 foreignAddrCooldown）。
+    /// 读到真实 SN：已在设备栏 → 补 WiFi 状态并锁定（不管之前纯 USB/纯无线/离线）；
+    /// 不在设备栏 → 当新设备自动上屏（WiFi 状态，锁定）；读不到真实 SN → 断开、下一轮再试（不设冷却）。
     /// 投屏中 / 扫描 / 识别 / 自愈 / 僵死期间不跑；单飞，不阻塞轮询。
     private func pollScanLAN(port: Int, usbConfirmedIPs: Set<String>) {
         guard ready, !demo, !running, !busy,
@@ -1575,8 +1608,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard !healing, !serverStuckNotified else { return }
         guard !pollScanInFlight else { return }
 
-        let now = Date()
-        // 排除集合：本轮 USB 三要素确认过的 IP、当前在线 WiFi 的 IP、本机 IP、冷却中的陌生 IP、僵尸网段
+        // 排除集合：本轮 USB 三要素确认过的 IP、当前在线 WiFi 的 IP、本机 IP、僵尸网段
         var skipIPs = usbConfirmedIPs
         for (_, st) in presence where st.isOnline && st.hasWifi && !st.lastIP.isEmpty {
             skipIPs.insert(st.lastIP)
@@ -1588,14 +1620,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             (1...254).map { h in (host: "\(p.prefix).\(h)", bind: p.bind) }
         }.filter { h in
             !myIPs.contains(h.host) && !skipIPs.contains(h.host)
-                && !(foreignAddrCooldown[h.host].map { $0 > now } ?? false)
         }
         guard !hosts.isEmpty else { return }
 
         let sig = "n=\(hosts.count),skip=\(skipIPs.count)"
         if sig != lastPollScanSig {
             lastPollScanSig = sig
-            debugLog("[轮询扫描] 扫 \(hosts.count) 个地址找 \(port)（排除 \(skipIPs.count) 个本机/在线/USB在管/冷却地址）")
+            debugLog("[轮询扫描] 扫 \(hosts.count) 个地址找 \(port)（排除 \(skipIPs.count) 个本机/在线 WiFi/USB在管地址）")
         }
         pollScanInFlight = true
         let queue = DispatchQueue(label: "scrcpy.pollscan", attributes: .concurrent)
@@ -1615,16 +1646,16 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// 网段扫描命中某个地址（5555 端口通）→ connect → 读 SN → 与设备栏核对。
-    /// 命中已知设备：补 WiFi 状态并锁定；陌生/读不到 SN：断开 + 冷却 60 秒。
+    /// 网段扫描命中某个地址（5555 端口通）→ connect → 读 SN：
+    ///   - 读到真实 SN 且已在设备栏 → 补/刷新 WiFi 状态并锁定；
+    ///   - 读到真实 SN 但不在设备栏 → 当新设备直接自动上屏（WiFi 状态，锁定）；
+    ///   - 读不到真实 SN → 断开，下一轮再试（2026-12-21 用户定：不设冷却）。
     /// 必须在 adbQueue 里调用（要跑 adb 命令）。
     private func adoptPollScanAddr(_ ip: String, port: Int) {
         // 探测是异步的，此刻状态可能已经变了（开始投屏 / 开始探测 / 自愈）→ 全部重查
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
         guard !healing, !serverStuckNotified else { return }
-        let now = Date()
-        if let until = foreignAddrCooldown[ip], now < until { return }
         // 已经在线的无线设备不用再连
         if presence.values.contains(where: { $0.isOnline && $0.hasWifi && $0.lastIP == ip }) { return }
 
@@ -1639,30 +1670,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         _ = waitForAdbOnline(addr, timeout: 0.8)
         let meta = fetchMeta(serial: addr)
         let got = meta.sn
-        func reject(_ why: String) {
-            debugLog("[轮询扫描] \(addr) \(why) → 断开并冷却 \(Int(foreignAddrCooldownSeconds)) 秒")
+        guard !got.isEmpty else {
+            debugLog("[轮询扫描] \(addr) 连上了但读不到 SN → 断开，下一轮再试")
             _ = Shell.run(adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
-            foreignAddrCooldown[ip] = Date().addingTimeInterval(foreignAddrCooldownSeconds)
+            return
         }
-        guard !got.isEmpty else { reject("连上了但读不到 SN"); return }
-        guard let key = presenceKeyForSN(got), !pendingIdentify.contains(key),
-              let pst = presence[key],
-              !pst.serial.isEmpty || !pst.name.isEmpty || !pst.model.isEmpty else {
-            reject("SN \(got) 不在设备栏里"); return
-        }
-        // 命中设备栏里的设备 → 补 WiFi 状态（锁定：下一轮才开始两拍确认）
-        let oldIP = presence[key]?.lastIP ?? ""
-        if key != got, let old = presence[key], presence[got] == nil {
+        let oldKey = presenceKeyForSN(got)
+        let oldIP = oldKey.flatMap { presence[$0]?.lastIP } ?? ""
+        let isNew = oldKey == nil
+        if let k = oldKey, k != got, let old = presence[k], presence[got] == nil {
             presence[got] = old
-            presence.removeValue(forKey: key)
+            presence.removeValue(forKey: k)
         }
-        pinAlias(sn: got, addr: addr)
-        lastKnownIsTV[addr] = meta.isTV
-        if !meta.brand.isEmpty || !meta.model.isEmpty || !meta.market.isEmpty {
-            rememberMeta(meta, serial: addr, ip: ip)
-        }
-        markWifiOnline(sn: got, addr: addr)
-        foreignAddrCooldown.removeValue(forKey: ip)   // 命中本机设备，清掉冷却
+        // 命中已知或新设备：写机型/名字 + 地址→SN + 标 WiFi 在线（markWifiOnline 置 wifiFresh）
+        upsertClaimedDevice(sn: got, addr: addr, ip: ip, port: port,
+                            brand: meta.brand, model: meta.model, android: meta.android,
+                            market: meta.market, isTV: meta.isTV)
         // IP 换了的设备：清掉旧地址留下的离线记录与旧映射，别让同一台设备出现两行
         if !oldIP.isEmpty, oldIP != ip {
             for k in [oldIP, "\(oldIP):\(port)"] where k != got {
@@ -1674,7 +1697,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             let oldAddr = "\(oldIP):\(port)"
             if serialAlias[oldAddr] == got { serialAlias.removeValue(forKey: oldAddr) }
         }
-        debugLog("[轮询扫描] \(addr) 的 SN \(got) 命中设备栏 → 补上 WiFi 状态（锁定）")
+        if isNew {
+            debugLog("[轮询扫描] \(addr) 的 SN \(got) 是新设备 → 自动上屏（WiFi，锁定）")
+        } else {
+            debugLog("[轮询扫描] \(addr) 的 SN \(got) 命中设备栏 → 补上 WiFi 状态（锁定）")
+        }
     }
 
     /// 对在线设备补一次 getprop（品牌/型号/Android/序列号）
@@ -2089,7 +2116,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         rowOrder.removeAll()
         rowOrderNext = 0
         rowLogPrev = []               // 探测阶段视作设备栏 0 行：基线归零
-        foreignAddrCooldown.removeAll() // 陌生地址冷却表清空：重新探测 = 重新给机会
         pollScanInFlight = false
         lastPollScanSig = ""
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：重新探测 = 给设备一次重新来过的机会
@@ -3398,7 +3424,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                             }
                             // 乐观上屏前先把 IP 记进设备参数并固化地址→SN 映射，避免下一轮裂出第二行
                             let addr = "\(ip):\(port)"
-                            foreignAddrCooldown.removeValue(forKey: ip)   // 已是本机设备，清掉陌生冷却
                             pinAlias(sn: key, addr: addr)
                             lastKnownIsTV[addr] = st.isTV
                             st.lastIP = ip
@@ -3895,7 +3920,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         prevPresence = [:]       // 上一轮的底也归零（重置 = 从零开始，不能再恢复出旧行）
         prevAlias = [:]
         lastKnownIsTV.removeAll()   // 设备类型记忆也归零（提示文案退回不预设类型）
-        foreignAddrCooldown.removeAll() // 陌生地址冷却表也归零（重置 = 从零开始）
         pollScanInFlight = false
         lastPollScanSig = ""
         metaMissStreak.removeAll()  // 补识别计数也归零（重置 = 从零开始）
@@ -4184,7 +4208,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 行序记忆表一并清空：扫描 = 一切重来，按新一轮上屏顺序重新排
         rowOrder.removeAll()
         rowOrderNext = 0
-        foreignAddrCooldown.removeAll() // 陌生地址冷却表清空：新一轮扫描 = 重新给机会
         pollScanInFlight = false
         lastPollScanSig = ""
         metaMissStreak.removeAll()    // 补识别的「连续读不到」计数归零：新一轮扫描 = 重新来过
