@@ -1535,7 +1535,7 @@ struct ContentView: View {
 
     private var qualityGroup: some View {
         SettingGroup(title: "画质与参数", crisp: true) {
-            pickerRow("分辨率", icon: "rectangle.expand.vertical") {
+            pickerRow("分辨率", icon: "arrow.down.backward.and.arrow.up.forward.rectangle") {
                 GlassSegmented(items: zip(sizeValues, sizeLabels).map { SegItem(id: $0.0, label: $0.1) },
                                selection: $model.prefs.maxSize)
             }
