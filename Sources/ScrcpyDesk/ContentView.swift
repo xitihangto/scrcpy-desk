@@ -347,12 +347,15 @@ struct GlassSegmented: View {
                     )
 
                 // 玻璃片：比轨道高一圈，落在轨道外沿
+                // 位移单独挂动画（不包进 withAnimation）：否则文字的字重切换会被
+                // 卷进事务里拖到动画末尾才重绘（从左往右选时旧档位会先变灰、最后才突然变细）。
                 GlassPill(radius: 8)
                     .frame(width: w + overhang * 2, height: barHeight + overhang * 2)
                     .offset(x: pad + CGFloat(idx) * (w + gap) - overhang, y: -overhang)
                     .scaleEffect(bounce)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.72), value: idx)
 
-                // 文字
+                // 文字：字重/颜色随点击立即切换（与 win 一致），不参与滑动动画
                 HStack(spacing: gap) {
                     ForEach(items) { item in
                         let isOn = item.id == selection
@@ -395,10 +398,9 @@ struct GlassSegmented: View {
         guard id != selection else { return }
         let edge = isEdge(id)
 
-        // 边缘和中间用同一条位移曲线：边缘不再"刹车"，允许轻微冲过再回弹
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
-            selection = id
-        }
+        // 直接改 selection，不包 withAnimation：文字的选中/未选中样式（字重、颜色）
+        // 立刻同步切换；玻璃片的位移动画由它自己的 .animation(..., value: idx) 负责。
+        selection = id
 
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
