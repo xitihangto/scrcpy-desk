@@ -74,6 +74,8 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 >
 > 本程序已内置僵尸网段拦截（一个 /24 里命中超过 200 个就整段丢弃）做兜底，
 > 但这只是补救，不能替代"自己测一下是否受影响"。
+> 僵尸网段清单**只在本次运行内存里有效，关闭 App 即释放**（不落盘）：万一开着 VPN 时
+> 误判了真实网段，关掉 VPN 并重启 App 就能恢复扫描，不会被永久跳过。
 
 > [!WARNING]
 > **有线投屏不要用「仅充电」模式**，请在手机通知栏把 USB 用途改成 **「传照片」或「传文件」**。
@@ -213,11 +215,11 @@ xattr -dr com.apple.quarantine /Applications/ScrcpyDesk.app
 | 路径 | 内容 |
 |---|---|
 | `~/Library/Application Support/ScrcpyDesk/settings.json` | 画质参数 |
-| `~/Library/Application Support/ScrcpyDesk/zombie_prefixes.json` | 僵尸网段缓存（按 /24，重置 App 时清除） |
 | `~/Library/Application Support/ScrcpyDesk/last.log` | 运行日志（超过 512KB 自动裁剪） |
 
 **设备信息一律不落盘**（名、型号、SN、IP 只在内存里，重启即清空）。
-旧版本留下的 `device.json` / `known.json` 会在启动或重置时被清掉。
+**僵尸网段清单也不落盘**：只在内存里、仅本次运行有效，关闭 App 即释放（重置 App 也会清空）。
+旧版本留下的 `device.json` / `known.json` / `zombie_prefixes.json` 会在启动或重置时被清掉。
 app 内「重置 App」会清掉以上全部（唯一保留 app 自身位置 / 路径设置）。
 
 ---

@@ -473,10 +473,12 @@ final class AppModel: ObservableObject {
     private var lastRowSignature = ""
     private let adbBin = Tools.adb
     /// 演示模式：--demo-two 用两台假的设备展示多设备界面，绝不写真实状态文件
+    private let demoVpnWarn = CommandLine.arguments.contains("--demo-vpn-warn")
     private let demo = CommandLine.arguments.contains("--demo-two")
         || CommandLine.arguments.contains("--demo-three")
         || CommandLine.arguments.contains("--demo-four")
         || CommandLine.arguments.contains("--demo-five")
+        || CommandLine.arguments.contains("--demo-vpn-warn")
     /// 演示设备数：three=3 / four=4 / five=5，其他(如 demo-two)=0 走旧逻辑
     private var demoCount: Int {
         if CommandLine.arguments.contains("--demo-five") { return 5 }
@@ -528,9 +530,22 @@ final class AppModel: ObservableObject {
     private var lastPollScanSig = ""
     // 2026-12-21 用户定：取消陌生地址冷却表。每个轮询只试一次，读不到真实 SN 就顺延下一轮自然再试；
     // 读到真实 SN 的新设备直接自动上屏（与网段扫描/重新探测发现效果一致）。
-    /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。落盘，跨启动复用；重置 App 清除。
+    /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。**只在内存、仅本次运行有效**，关闭 App 即释放；
+    /// 绝不落盘：VPN 期间可能把真实 LAN 段误判为僵尸，一旦持久化会导致关掉 VPN 后也永远扫不到。
     /// 存 /24 而不是 /8：避免 192.168.65.x 这类僵尸把真网卡所在的 /8 一起误杀。
     private var zombiePrefixes: Set<String> = []
+    // ——— VPN 干扰局域网探测提示（2026-12-24 用户定，与 win 对齐）———
+    // 真实局域网 /24 命中僵尸阈值 → 弹窗并冻结全部流程；单向、不可逆。
+    // 扫描/轮询在后台队列，用锁保护冻结标志；vpnWarnShown 只驱动界面弹窗（主线程更新）。
+    private let vpnLock = NSLock()
+    private var vpnFrozenFlag = false
+    private var vpnWarnClosing = false
+    @Published var vpnWarnShown = false
+    var vpnFrozen: Bool {
+        vpnLock.lock()
+        defer { vpnLock.unlock() }
+        return vpnFrozenFlag
+    }
     /// 扫描阶段最后一次显示的设备台数（识别阶段直接沿用，保证前后数字一致）
     private var scanDeviceCount = 0
     /// 界面上**真正显示**的台数：每 0.5 秒 +1 追上 scanDeviceCount，绝不一次跳多台、绝不回退。
@@ -678,13 +693,27 @@ final class AppModel: ObservableObject {
         ready = Tools.isReady
         loadPrefs()
         loadRecord()
-        loadZombiePrefixes()
+        // 僵尸网段仅本次运行内存有效；旧版本落盘的 zombie_prefixes.json 直接清掉
+        if FileManager.default.fileExists(atPath: Paths.zombieFile.path) {
+            try? FileManager.default.removeItem(at: Paths.zombieFile)
+            debugLog("[僵尸清单] 已清理旧版本遗留的 zombie_prefixes.json（不再落盘）")
+        }
         loadCodecPins()
         // 日志第一行向 win 靠齐（2026-12-16 用户定）：
         // win 是 `Scrcpy Desk 0.3.2 启动（arm64）`，mac 写成 `Scrcpy Desk 1.1.1 启动（macOS Apple silicon）`。
         appendNow("Scrcpy Desk \(SystemInfo.appVersion) 启动（macOS \(SystemInfo.archLabel)）")
         if demo {
             applyDemo()
+            if demoVpnWarn {
+                // 仅演示用（--demo-vpn-warn）：展示 VPN 干扰局域网探测提示弹窗，不跑真实 adb
+                vpnLock.lock()
+                vpnFrozenFlag = true
+                vpnLock.unlock()
+                autoPaused = true
+                vpnWarnShown = true
+                appendNow("🧪 DEMO：VPN 干扰局域网探测提示弹窗")
+                NSApp.activate(ignoringOtherApps: true)
+            }
             return
         }
         guard ready else {
@@ -898,6 +927,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///   - 投屏进行中 → **不自愈**（自愈要重启 server，会掐断投屏），出一行提示
     ///   - 否则 → 自动治愈，最多 2 次
     private func handleServerStuck() {
+        guard !vpnFrozen else { return }
         let owner = Self.port5037Owner()
         let own = (owner?.path == adbBin)
         debugLog("[健康] 5037 占用者：\(owner?.path ?? "查不到")（\(own ? "我们自己的" : "别人的")）")
@@ -957,6 +987,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///   所以文案必须和实际行为对上（2026-12-16 用户定：文案与行为不一致要修）。
     private func notifyStuck(own: Bool, reason: String, pid: Int32?, path: String?,
                              whileProjecting: Bool = false) {
+        guard !vpnFrozen else { return }
         // 1 号卡第三行：确诊僵死且**不动手**（别人的 server / 投屏中 / 试满 2 次 / 自愈失败）→ 红
         main { self.adbServerState = .stuck }
         guard !serverStuckNotified else { return }
@@ -982,6 +1013,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 确诊「别人的 server」僵死 → 弹窗。每次僵死只弹一次；投屏中不弹。
     private func presentStuckDialogIfNeeded(pid: Int32?, path: String?) {
+        guard !vpnFrozen else { return }        // VPN 提示最高优先级：不再弹别人的 server 弹窗
         guard !running else { return }          // 投屏中不弹（会盖住画面）
         guard !stuckRoundDone else { return }   // 本轮已经弹过 / 用户已关
         stuckRoundDone = true
@@ -1007,17 +1039,17 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     /// 1 号卡第三行红色入口能不能点（投屏中禁用；已恢复后自然失效）
-    var canOpenStuckDialog: Bool { stuckRoundDone && !running && stuckPhase != .recovered }
+    var canOpenStuckDialog: Bool { !vpnFrozen && stuckRoundDone && !running && stuckPhase != .recovered }
 
     /// 是否处于「别人的 server 僵死」期间（不管弹窗开没开、投不投屏）。
     /// 1 号卡用它决定：第三行换文案 + 「重新探测」临时变成「尝试恢复」。
     /// ⚠️ 2026-12-16 用户定：第三行文字太小、不宜加按钮，原来的 `›` 可点入口太难点中，
     ///    改成**箭头指向右上角按钮**，由按钮来重开弹窗。
-    var isForeignStuck: Bool { stuckRoundDone && stuckPhase != .recovered }
+    var isForeignStuck: Bool { !vpnFrozen && stuckRoundDone && stuckPhase != .recovered }
 
     /// 1 号卡入口：随时重开
     func reopenStuckDialog() {
-        guard canOpenStuckDialog else { return }
+        guard !vpnFrozen, canOpenStuckDialog else { return }
         stuckDialogShown = true
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1091,7 +1123,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// ⚠️ 不占用「自己的 server 最多 2 次」的额度（healAttempts 不动）；
     /// ⚠️ 失败不循环重试；⚠️ 授权不落盘、不记忆（勾选框是弹窗里的 @State）。
     func startAuthorizedClean() {
-        guard stuckPhase == .stuck, let pid = stuckPID else { return }
+        guard !vpnFrozen, stuckPhase == .stuck, let pid = stuckPID else { return }
         stuckPhase = .cleaning
         stuckCleanedByApp = true
         snapshotPickForStuck()                 // 强杀会断设备，先记住选择
@@ -1167,6 +1199,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 返回 true = 拦下。
     /// ⚠️ 只拦「别人的」：自己的 server 不健康**不拦**，预热里的 kill+start 本来就能治好它。
     private func preflightForeignStuck() -> Bool {
+        guard !vpnFrozen else { return false }
         guard Self.probeServerHealth(timeout: 1.0) != .alive else { return false }
         guard let owner = Self.port5037Owner() else { return false }   // 没人占 → 正常冷启动
         guard owner.path != adbBin else { return false }               // 自己的 → 照旧走预热
@@ -1183,7 +1216,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         guard initBlockedByForeign else { return }
         initBlockedByForeign = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) { [weak self] in
-            guard let self else { return }
+            guard let self, !self.vpnFrozen else { return }
             self.debugLog("[闸门] 服务已恢复，补做初始化")
             self.runDetect(initial: true)
         }
@@ -1203,7 +1236,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// ⚠️ 只在「刚收口」那一轮调用一次：收口后两个标志都已置 false，下一轮不会再进这个分支。
     private func ensureServerAfterRelease() {
         adbQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.vpnFrozen else { return }
             for i in 1...3 {
                 Thread.sleep(forTimeInterval: 1)   // 让端口状态稳定一下，别和轮询的 adb 命令抢
                 // 端口又被别人的进程占了 → 不越界碰它，直接回退状态
@@ -1250,6 +1283,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 流程：强杀自己的 server → 等端口释放 → 起新 server → 等 USB 重新枚举 → 立即重连设备。
     /// **设备栏全程冻结**（本轮轮询已 return），所以用户看不到中间态，界面完全无感。
     private func healServer(pid: Int32?, known: [(addr: String, sn: String)], authorized: Bool = false) {
+        guard !vpnFrozen else { return }
         debugLog(authorized
                  ? "[弹窗③] 用户当场授权，代执行一次：强杀占用进程 + 重启服务"
                  : "[自愈] 第 \(healAttempts) 次：强杀自己的 server + 重启")
@@ -1278,6 +1312,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             Thread.sleep(forTimeInterval: 0.2)
         }
 
+        if vpnFrozen { return } // VPN 提示冻结态：停止自愈后续动作
         // ⚠️ **超时必须给够**（2026-12-13 实测）：
         // 3 秒会超时 —— 新 server 要清理残留连接、重建设备通道，实测要 5~10 秒。
         // 期间按钮点击被 healing 拦截、设备栏冻结，用户看到的是「正在恢复 adb 服务」。
@@ -1319,6 +1354,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 查早了会读到空、设备栏闪一下。这里取保守值 2 秒 —— **未在真机 USB 上实测过**，
         // 无线设备不依赖它（下面会立刻主动重连）。有 USB 实测数据后按实测调整。
         Thread.sleep(forTimeInterval: 2.0)
+        if vpnFrozen { return }
 
         // ⚠️ 关键：**先把设备连回来，再解除 healing**。
         // 否则解除的那几秒里轮询读到空列表，会把两台都标成离线（实测闪 2~7 秒）。
@@ -1351,6 +1387,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     private func pollDevices() {
+        guard !vpnFrozen else { return }
         // 扫描 / 识别 / 补满进度 / 重新探测期间一律不轮询：
         // 这段时间设备栏必须保持空（只有探测行），presence 还在整理中，不能让它污染 devices。
         guard ready, !demo, !autoPaused, !redetecting, !scanRunning, !identifying, !progressFilling else { return }
@@ -1372,6 +1409,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         adbQueue.async { [weak self] in
             guard let self else { return }
             defer { self.isPolling = false }
+            guard !self.vpnFrozen else { return }
             // adb server 健康探测**放在最前面**（2026-12-13）：
             // 服务僵死时下面的 adb devices 要白等满 5 秒超时，探测放后面就得多等 5 秒。
             // 放最前面，僵死后 1~3 秒就能确诊并提示（轮询间隔 0~2 秒 + 探测 1 秒）。
@@ -1603,12 +1641,13 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 不在设备栏 → 当新设备自动上屏（WiFi 状态，锁定）；读不到真实 SN → 断开、下一轮再试（不设冷却）。
     /// 投屏中 / 扫描 / 识别 / 自愈 / 僵死期间不跑；单飞，不阻塞轮询。
     private func pollScanLAN(port: Int, usbConfirmedIPs: Set<String>) {
+        guard !vpnFrozen else { return }
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
         guard !healing, !serverStuckNotified else { return }
         guard !pollScanInFlight else { return }
 
-        // 排除集合：本轮 USB 三要素确认过的 IP、当前在线 WiFi 的 IP、本机 IP、僵尸网段
+        // 排除集合：本轮 USB 三要素确认过的 IP、当前在线 WiFi 的 IP、本机 IP、本次运行记录的僵尸网段
         var skipIPs = usbConfirmedIPs
         for (_, st) in presence where st.isOnline && st.hasWifi && !st.lastIP.isEmpty {
             skipIPs.insert(st.lastIP)
@@ -1631,12 +1670,36 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         pollScanInFlight = true
         let queue = DispatchQueue(label: "scrcpy.pollscan", attributes: .concurrent)
         let group = DispatchGroup()
+        let hitLock = NSLock()
+        var prefixHits: [String: Int] = [:]
+        var stopped = false
         for h in hosts {
             group.enter()
             queue.async { [weak self] in
                 defer { group.leave() }
                 guard let self else { return }
+                hitLock.lock()
+                let stopNow = stopped
+                hitLock.unlock()
+                if stopNow || self.vpnFrozen { return }
                 guard LocalNetwork.portOpen(h.host, port, timeoutMS: 400, bindTo: h.bind) else { return }
+                // 按 /24 统计命中：真实局域网整段被 VPN 劫持时命中 > 阈值 → 立刻弹 VPN 提示并冻结
+                let prefix = h.host.split(separator: ".").prefix(3).joined(separator: ".")
+                hitLock.lock()
+                if stopped {
+                    hitLock.unlock()
+                    return
+                }
+                prefixHits[prefix, default: 0] += 1
+                let hits = prefixHits[prefix] ?? 0
+                if hits > 200 {
+                    stopped = true
+                    hitLock.unlock()
+                    self.triggerVpnWarn(prefix: prefix, hits: hits)
+                    return
+                }
+                hitLock.unlock()
+                guard !self.vpnFrozen else { return }
                 // 有响应立刻处理；要跑 adb，丢回串行 adbQueue
                 self.adbQueue.async { self.adoptPollScanAddr(h.host, port: port) }
             }
@@ -1653,6 +1716,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 必须在 adbQueue 里调用（要跑 adb 命令）。
     private func adoptPollScanAddr(_ ip: String, port: Int) {
         // 探测是异步的，此刻状态可能已经变了（开始投屏 / 开始探测 / 自愈）→ 全部重查
+        guard !vpnFrozen else { return }
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
         guard !healing, !serverStuckNotified else { return }
@@ -2045,7 +2109,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 刷新
 
     func refresh() {
-        guard !demo, ready else { return }
+        guard !demo, ready, !vpnFrozen else { return }
         // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
         guard !healing else { return }
         adbQueue.async { [weak self] in self?.performRefresh() }
@@ -2060,7 +2124,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         // 初始化时 app 还没起来，不可能处于自愈中；只拦用户点的「重新探测」
         if !initial, blockedByHealing() { return }
 
-        guard !demo, ready else { return }
+        guard !demo, ready, !vpnFrozen else { return }
         // 投屏期间不做重新探测：本方法会先清空 devices / presence，
         // 而后续 startScan 又被 !running 拦下 —— 会卡在"探测中却没扫描"的死状态。
         // UI 已经把它置灰，这里再兜一道，防止将来新增入口时忘了。
@@ -2084,10 +2148,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         //    闸门只做本地 socket 探测 + lsof，不碰 adb CLI。
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            guard !self.vpnFrozen else { return }
             guard !self.healing else { return }
             guard !self.preflightForeignStuck() else {   // 拦下：等恢复后再补做初始化
                 return
             }
+            if self.vpnFrozen { return }
             self.main {
                 self.runDetectFlow(initial: initial)
             }
@@ -2096,6 +2162,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// `runDetect` 的异步后续（与入口同属一条总流程）。必须主线程进 —— 预热 UI 状态要同步一次性设好。
     private func runDetectFlow(initial isInitial: Bool) {
+        guard !vpnFrozen else { return }
         // 预热 UI 状态**同步一次性设好**（在进异步之前）：3.5 秒内界面纹丝不动，绝不改任何 @Published。
         redetecting = true
         devices = []
@@ -2145,7 +2212,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         adbQueue.async { [weak self] in
             guard let self else { return }
             // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
-            guard !self.healing else { return }
+            guard !self.healing, !self.vpnFrozen else { return }
             var prefilled: [String]?
             if isInitial {
                 // ⚠️ **顺序是铁律**：kill → 强杀残留 → 等 5037 释放 → **最后才 start-server**。
@@ -2155,7 +2222,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 //   读设备列表白等满超时、connect 全失败 → 首扫 0 设备。）
                 self.resetServerAtStartup()
                 self.main { self.append("🚀 启动初始化，正在启动 adb server …") }
-                // TCP 扫所有网段（跳过已记录的僵尸 /24）
+                // TCP 扫所有网段（跳过本次运行已记录的僵尸 /24）
                 let prefixes = LocalNetwork.scanPrefixes(recordIP: self.record?.ip)
                 let myIPs = Set(LocalNetwork.lanIPv4s().map { $0.ip })
                 let active = prefixes.filter { !self.zombiePrefixes.contains($0.prefix) }
@@ -2164,6 +2231,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     .filter { !myIPs.contains($0.host) }
                 let raw = hosts.isEmpty ? [] : self.probeAll(hosts, port: self.record?.port ?? 5555, timeout: 600) { _ in }
                 prefilled = self.classifyZombies(raw)
+                if self.vpnFrozen { return }
                 self.debugLog(String(format: "[预热] kill+start+TCP 用时 %.2fs，命中 %d，去僵尸后 %d",
                                      Date().timeIntervalSince(warmT0), raw.count, prefilled?.count ?? 0))
             }
@@ -2172,9 +2240,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // mac 预热固定 3 秒（win 保持 3.5，属平台差异）
             let remain = isInitial ? max(0, 3.0 - Date().timeIntervalSince(warmT0)) : 0
             DispatchQueue.global().asyncAfter(deadline: .now() + remain) {
+                if self.vpnFrozen { return }
                 self.adbQueue.async {
                     // ⚠️ 自愈期间全员让路（2026-12-14 用户定的 A 方案）：确诊僵死后只做自愈。
-                    guard !self.healing else { return }
+                    guard !self.healing, !self.vpnFrozen else { return }
                     let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map { $0.serial }
                     if !stale.isEmpty {
                         self.debugLog("[重新探测] 断开 \(stale.count) 条旧连接")
@@ -2184,6 +2253,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     }
                     self.performRefresh()
                     self.main {
+                        guard !self.vpnFrozen else { return }
                         // 预热→扫描切换**一次性完成**：清预热标志 + 设扫描文案，同一帧，无中间态
                         self.warmingUp = false
                         self.scanPhase = "正在扫描，发现 0 台设备"
@@ -2195,6 +2265,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     private func performRefresh() {
+        guard !vpnFrozen else { return }
         if !running {
             // 重新探测：server 已在跑，直接起一下就行，不占用界面阶段
             _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
@@ -3861,7 +3932,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     /// 一键恢复成刚安装的状态：IP 记录 / 机型缓存 / 画质设置 / 日志 全部清空
     func resetAll() {
-        guard !blockedByHealing() else { return }
+        guard !blockedByHealing(), !vpnFrozen else { return }
 
         debugLog("[操作] 点了「重置 App」")
         if demo {
@@ -3928,6 +3999,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         metaSettled.removeAll()     // 已定案的设备也归零（重置 = 从零开始）
         pendingUnreachable = []
         pendingVerified = []
+        zombiePrefixes.removeAll()   // 僵尸网段只在内存里，重置 App = 一并清空
         scanUSBWifiSkipIPs.removeAll()
         pendingUSBWifiRetry = []
         specialPollPending = false
@@ -4010,25 +4082,52 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
     // MARK: 局域网探测
 
+    /// 真实局域网被僵尸网络影响 → 弹 VPN 提示并冻结全部流程（仅本次运行，不可恢复）。
+    /// 任一阶段（预热 / 重新探测 / 轮询网段扫描）判定真实 /24 命中 > 200 时调用。
+    private func triggerVpnWarn(prefix: String, hits: Int) {
+        vpnLock.lock()
+        if vpnFrozenFlag {
+            vpnLock.unlock()
+            return
+        }
+        vpnFrozenFlag = true
+        zombiePrefixes.insert(prefix)
+        vpnLock.unlock()
+        debugLog("[VPN] 真实局域网 \(prefix).0/24 命中 \(hits)/254（疑似 VPN 影响局域网探测）→ 弹窗并冻结全部流程")
+        main {
+            self.autoPaused = true // 冻结自动轮询 / 扫描入口
+            self.stuckDialogShown = false
+            self.stuckCountdownTimer?.invalidate()
+            self.stuckCountdownTimer = nil
+            self.vpnWarnShown = true
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    /// 点「知道了」：替用户走正常关闭流程（与 Cmd+Q 同一条路：NSApp.terminate → applicationWillTerminate → 清理退出）。
+    func ackVpnWarn() {
+        guard vpnFrozen, !vpnWarnClosing else { return }
+        vpnWarnClosing = true
+        debugLog("[VPN] 用户点「知道了」→ 替用户正常关闭 App")
+        NSApp.terminate(nil)
+    }
+
     /// 僵尸网段判定：一个 /24 里命中 > 200 一定是异常网络（VPN 隧道 / 防火墙全端口回 SYN-ACK），整段丢弃。
     /// 返回去掉僵尸后的命中列表（真网段）。
+    /// ⚠️ 判定结果只记在内存（本次运行有效），绝不落盘 —— 否则 VPN 期间误判的真实网段
+    /// 在关掉 VPN / 重启 App 后仍会被永久跳过（2026-12-24 用户定）。
+    /// ⚠️ 真实局域网命中同时触发 VPN 提示弹窗并冻结全部流程（2026-12-24 用户定）。
     @discardableResult
     private func classifyZombies(_ found: [String]) -> [String] {
         var liveHits = found
         let grouped = Dictionary(grouping: found) { ip -> String in
             ip.split(separator: ".").prefix(3).joined(separator: ".")
         }
-        var changed = false
         for (prefix, ips) in grouped where ips.count > 200 {
-            debugLog("[僵尸网段] \(prefix).0/24 命中 \(ips.count)/254，整段跳过")
+            debugLog("[僵尸网段] \(prefix).0/24 命中 \(ips.count)/254，疑似 VPN 影响真实局域网")
             liveHits.removeAll { $0.hasPrefix(prefix + ".") }
-            // 记录 /24 前缀（不是 /8）：避免 192.168.65.x 这类僵尸把真网卡整个 /8 误杀
-            if !zombiePrefixes.contains(prefix) {
-                zombiePrefixes.insert(prefix)
-                changed = true
-            }
+            triggerVpnWarn(prefix: prefix, hits: ips.count)
         }
-        if changed { saveZombiePrefixes() }
         return liveHits
     }
 
@@ -4168,6 +4267,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             return
         }
+        guard !vpnFrozen else { return }
         autoPaused = false                                     // 用户手动扫描 → 恢复自动探测
         guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
         scanEpoch += 1                                        // 新一轮扫描：上一轮残留的定时器全部作废
@@ -4257,6 +4357,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            guard !self.vpnFrozen else { return }
 
             var preList = Self.adbDevices(self.adbBin)
             if self.fakeUSB {
@@ -4382,9 +4483,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.debugLog(String(format: "[扫描结束] 总耗时 %.2fs 命中 %d 个：%@", Date().timeIntervalSince(scanT0), found.count, found.joined(separator: ", ")))
             }
 
-            // ② 僵尸网段判定（幂等：僵尸 /24 已在预热排过并落盘，扫网段时已跳过，
+            // ② 僵尸网段判定（幂等：僵尸 /24 已在预热排过并记在内存，扫网段时已跳过，
             //    这里再判一次什么也判不到，但保留可兜住"新装 VPN 产生新僵尸段"的意外情况）
             let liveHits = self.classifyZombies(found)
+            if self.vpnFrozen { return }
             self.debugLog("[僵尸判定后] liveHits=\(liveHits.count) 个：\(liveHits.joined(separator: ", "))")
 
             // ③ 只对真网段做 adb 确认，边确认边涨 N（N = USB 数 + 已确认的新设备数，只增不减）
@@ -4407,6 +4509,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.debugLog("[N] USB 设备 \(c.usbSerial) 的 WiFi \(c.ip):\(c.port) 预检命中（connect \(connText)）→ 直接加入上屏列表")
             }
             for ip in liveHits {
+                if self.vpnFrozen { return }
                 if self.scanUSBWifiSkipIPs.contains(ip) {
                     self.debugLog("[扫描] \(ip) 已由 USB 预检处理，跳过串行 WiFi 确认")
                     continue
@@ -4480,6 +4583,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 识别失败的地址按上一轮记录恢复成离线行（与 Windows 端同构）：
             // 不恢复的话，这一轮既不进 presence 也不进 verified，
             // 之后轮询的 C 规则会把它当「未认识的新设备」丢掉 → 设备栏这一行直接消失。
+            if self.vpnFrozen { return }
             self.restoreUnreachablePresence(unreachable)
             self.main { self.pendingUnreachable = unreachable }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
@@ -4489,6 +4593,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //   ④ 「正在识别 N 台设备」按固定停留下限走一遍（假识别）
             //   ⑤ 设备栏 + 1号卡/2号卡 同一帧更新
             self.main {
+                guard !self.vpnFrozen else { return }
                 guard self.scanEpoch == epoch else { return }   // 被新一轮顶掉，本轮收尾作废
                 self.scanRunning = false
                 // 识别其实早在扫描阶段就完成了（N/型号/market 都已拿到），
@@ -5131,7 +5236,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // MARK: 启动投屏
 
     func startScrcpy(isRetry: Bool = false) {
-        guard !blockedByHealing() else { return }
+        guard !blockedByHealing(), !vpnFrozen else { return }
 
         if demo { append("🧪 DEMO：投屏不执行（模拟设备）"); return }
         guard ready else { hint = "组件缺失，无法启动"; return }
@@ -5572,24 +5677,6 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     // 设备信息一律不落盘（见 UI_FLOW.md「不落盘任何设备信息」）。
     // record 只作为内存里的临时状态存在，重启后从零开始。
     private func loadRecord() { /* 不读磁盘 */ }
-
-    /// 加载僵尸 /24 清单（文件不存在就空）
-    private func loadZombiePrefixes() {
-        guard let data = try? Data(contentsOf: Paths.zombieFile),
-              let arr = try? JSONDecoder().decode([String].self, from: data) else { return }
-        zombiePrefixes = Set(arr)
-        debugLog("[僵尸清单] 已加载 \(arr.count) 个 /24：\(arr.sorted().joined(separator: ","))")
-    }
-
-    private func saveZombiePrefixes() {
-        guard !demo else { return }
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(zombiePrefixes.sorted()) {
-            try? data.write(to: Paths.zombieFile)
-        }
-        debugLog("[僵尸清单] 已保存 \(zombiePrefixes.count) 个 /24：\(zombiePrefixes.sorted().joined(separator: ","))")
-    }
 
     /// 加载「只能用兜底编码的设备」清单（文件不存在就空）
     private func loadCodecPins() {

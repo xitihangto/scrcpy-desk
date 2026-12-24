@@ -73,7 +73,8 @@ enum Paths {
 
     static var deviceFile: URL { support.appendingPathComponent("device.json") }
     static var settingsFile: URL { support.appendingPathComponent("settings.json") }
-    /// 已确认的僵尸 /24 前缀（如 "172.19.0"）。唯一落盘的"环境特征"，重置 App 时随目录删除。
+    /// 旧版本落盘的僵尸 /24 清单路径。现在僵尸网段仅本次运行内存有效、不再写入，
+    /// 只用于启动时清理遗留文件（避免误导）。
     static var zombieFile: URL { support.appendingPathComponent("zombie_prefixes.json") }
     /// **只能用兜底编码的设备**（SN → 编码档，2026-12-16 用户定）。重置 App 时随目录删除。
     /// 只记「H.264 / H.265 都不行、最终靠 VP8 / VP9 / AV1 投成功」这种真异常；

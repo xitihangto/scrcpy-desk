@@ -568,7 +568,7 @@ struct ContentView: View {
         // 所以不会执行任何代码、不会弹窗、不会开面板。只在日志里回一句黄三角提示。
         // 标题栏（红绿灯）不盖，窗口本身照常可拖动/关闭。
         .overlay {
-            if model.isHealingNow {
+            if model.isHealingNow && !model.vpnWarnShown {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { model.noteHealingBlocked() }
@@ -598,7 +598,15 @@ struct ContentView: View {
         .overlay(alignment: .topLeading) { PickedTipLayer() }
         // 僵死修复弹窗（别人的 server）。⚠️ 必须排在自愈遮罩那个 overlay **之后** —— 后加的在上层，
         // 否则自愈期间会被遮罩吞掉、点了没反应（win 端同一个坑：.modal z-index 50 < .heal-mask 9999）。
-        .overlay { if model.stuckDialogShown { StuckOverlay(model: model) } }
+        .overlay { if model.stuckDialogShown && !model.vpnWarnShown { StuckOverlay(model: model) } }
+        // VPN 干扰局域网探测提示（2026-12-24 用户定）：最高优先级，排在最后（最上层），压掉 stuck / 自愈遮罩。
+        .overlay { if model.vpnWarnShown { VpnWarnOverlay(model: model) } }
+        .onChange(of: model.vpnWarnShown) { _, shown in
+            if shown {
+                showShortcuts = false
+                showResetConfirm = false
+            }
+        }
         // ⚠️ 「已复制」冒泡**不再画在这里**（2026-12-16 用户定）：改成贴在「复制命令」按钮
         //    正下方、水平居中、间距 4px —— 见 StuckDialog.swift 里按钮上的 overlay。
         // 与「快捷操作」互斥（2026-12-16 用户定）：僵死弹窗一出，快捷操作直接关掉，
