@@ -540,7 +540,17 @@ final class AppModel: ObservableObject {
     private let vpnLock = NSLock()
     private var vpnFrozenFlag = false
     private var vpnWarnClosing = false
+    /// 本次运行仅 USB 模式（2026-12-25 用户定，与 win 对齐）：
+    /// VPN 弹窗点「使用USB」后置真，关闭全部 WiFi 相关功能，只允许 USB 设备进入设备栏。
+    /// ⛔ 仅本次运行有效，绝不落盘、绝不跨启动（重启 App 即恢复）。
+    private var usbOnlyFlag = false
+    var usbOnly: Bool {
+        vpnLock.lock()
+        defer { vpnLock.unlock() }
+        return usbOnlyFlag
+    }
     @Published var vpnWarnShown = false
+    @Published private(set) var usbOnlyShown = false
     var vpnFrozen: Bool {
         vpnLock.lock()
         defer { vpnLock.unlock() }
@@ -1358,8 +1368,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         // ⚠️ 关键：**先把设备连回来，再解除 healing**。
         // 否则解除的那几秒里轮询读到空列表，会把两台都标成离线（实测闪 2~7 秒）。
-        for k in known {
-            _ = Shell.run(adbBin, ["connect", k.addr], timeout: 3)
+        // 仅 USB 模式：不重连任何无线地址。
+        if !usbOnly {
+            for k in known {
+                _ = Shell.run(adbBin, ["connect", k.addr], timeout: 3)
+            }
         }
         for _ in 0..<10 {   // 最多等 5 秒，看到设备回来就立刻继续
             if !Self.adbDevices(adbBin).isEmpty { break }
@@ -1472,7 +1485,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.debugLog("[轮询] adb devices 读取失败（timedOut=\(res.timedOut)），本轮跳过，设备栏保持上一帧")
                 return
             }
-            let rawList = res.devices
+            let rawListAll = res.devices
+            let usbOnlyNow = self.usbOnly
+            let rawList = usbOnlyNow ? rawListAll.filter { $0.isUSB } : rawListAll
             self.debugLog("[轮询] adb devices → " + (rawList.isEmpty ? "(空)" :
                 rawList.map { "\($0.serial)=\($0.state)" }.joined(separator: ", ")))
             // 疑似僵尸：出现在 adb 里、但不属于本机任何网段
@@ -1494,7 +1509,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //   序列号对得上总参数里某台**已认识但当前不在场**的设备 → 就是它，认下来。
             // ⛔ 这是「连上设备读到序列号再核对」，不是由 IP 反查身份 —— 完全合法。
             // 负担：只在出现「不认识的无线地址」时读一次，且每个地址只核对一次。
-            self.adoptWirelessBySN(rawList)
+            // 仅 USB 模式：无线认领属于 WiFi 功能，整段跳过。
+            if !usbOnlyNow { self.adoptWirelessBySN(rawList) }
 
             // 2026-12-21 新规则：正常轮询也允许新增 WiFi 设备（网段扫描命中新 SN / adb 列表未知无线地址
             // 读到真 SN 都直接建立总参数并上屏，等效于轻量发现）；读不到真实 SN 的未知地址仍会被过滤。
@@ -1518,27 +1534,30 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 网段扫描分支在后（串联）：每轮 2 秒全量扫本机网段，排除 USB 分支已确认的 IP 等；
             // 读到真实 SN：已在设备栏 → 补 WiFi 状态并锁定；不在设备栏 → 当新设备自动上屏（WiFi，锁定）；
             // 读不到真实 SN → 断开、下一轮再试（不设冷却）。
-            self.pollScanLAN(port: port, usbConfirmedIPs: usbConfirmedIPs)
+            if !self.usbOnly {
+                self.pollScanLAN(port: port, usbConfirmedIPs: usbConfirmedIPs)
+            }
             self.main {
+                let commitList = self.usbOnly ? list.filter { $0.isUSB } : list
                 // ⚠️ **先识别、后上屏**（2026-12-14 用户定）：新设备必须等机型信息拿全了再一起出现，
                 //    否则会先闪一个退化的型号代号（ABR-AL00）、识别完再变成真名字（HUAWEI P50）。
-                self.identifyOnline(list)
-                self.releasePendingIdentify(list)
-                let shown = list.filter { !self.pendingIdentify.contains(self.deviceKey($0)) }
+                self.identifyOnline(commitList)
+                self.releasePendingIdentify(commitList)
+                let shown = commitList.filter { !self.pendingIdentify.contains(self.deviceKey($0)) }
                 self.devices = self.keepRowOrder(self.withHandshakingPlaceholders(shown))
                 self.logRowSnapshot()
                 if ProcessInfo.processInfo.arguments.contains("--measure") {
-                    let sig = "\(list.count)/\(self.mergedDevices.count)"
+                    let sig = "\(commitList.count)/\(self.mergedDevices.count)"
                     if sig != self.lastMeasureSig {
                         self.lastMeasureSig = sig
-                        self.append("👥 设备 \(list.count) 台 → 合并后 \(self.mergedDevices.count) 行")
+                        self.append("👥 设备 \(commitList.count) 台 → 合并后 \(self.mergedDevices.count) 行")
                     }
                 }
-                self.pruneStaleAdbEntries(list)
-                self.refreshUSBConfig(list)
+                self.pruneStaleAdbEntries(commitList)
+                self.refreshUSBConfig(commitList)
                 self.trackUSBOnBus()
                 self.syncTarget()
-                self.refreshDiscoveredStates(list)
+                self.refreshDiscoveredStates(commitList)
                 // 手选那台掉线了就在这里取消选择 —— 掉线判定只认轮询
                 self.reconcileUserPick()
                 // 设备只支持一种投屏方式时，把 2 号卡开关自动拨到那一档
@@ -1560,6 +1579,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///
     /// 必须在 adbQueue 里调用（要跑 adb 命令）。
     private func adoptWirelessBySN(_ list: [Device]) {
+        guard !usbOnly else { return }
         let candidates = list.filter { d in
             guard !d.isUSB, d.online, d.serial.contains(":") else { return false }
             let key = deviceKey(d)
@@ -1641,7 +1661,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 不在设备栏 → 当新设备自动上屏（WiFi 状态，锁定）；读不到真实 SN → 断开、下一轮再试（不设冷却）。
     /// 投屏中 / 扫描 / 识别 / 自愈 / 僵死期间不跑；单飞，不阻塞轮询。
     private func pollScanLAN(port: Int, usbConfirmedIPs: Set<String>) {
-        guard !vpnFrozen else { return }
+        guard !vpnFrozen, !usbOnly else { return }
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
         guard !healing, !serverStuckNotified else { return }
@@ -1681,12 +1701,12 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 hitLock.lock()
                 let stopNow = stopped
                 hitLock.unlock()
-                if stopNow || self.vpnFrozen { return }
+                if stopNow || self.vpnFrozen || self.usbOnly { return }
                 guard LocalNetwork.portOpen(h.host, port, timeoutMS: 400, bindTo: h.bind) else { return }
                 // 按 /24 统计命中：真实局域网整段被 VPN 劫持时命中 > 阈值 → 立刻弹 VPN 提示并冻结
                 let prefix = h.host.split(separator: ".").prefix(3).joined(separator: ".")
                 hitLock.lock()
-                if stopped {
+                if stopped || self.usbOnly {
                     hitLock.unlock()
                     return
                 }
@@ -1699,7 +1719,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                     return
                 }
                 hitLock.unlock()
-                guard !self.vpnFrozen else { return }
+                guard !self.vpnFrozen, !self.usbOnly else { return }
                 // 有响应立刻处理；要跑 adb，丢回串行 adbQueue
                 self.adbQueue.async { self.adoptPollScanAddr(h.host, port: port) }
             }
@@ -1716,7 +1736,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 必须在 adbQueue 里调用（要跑 adb 命令）。
     private func adoptPollScanAddr(_ ip: String, port: Int) {
         // 探测是异步的，此刻状态可能已经变了（开始投屏 / 开始探测 / 自愈）→ 全部重查
-        guard !vpnFrozen else { return }
+        guard !vpnFrozen, !usbOnly else { return }
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
         guard !healing, !serverStuckNotified else { return }
@@ -2163,6 +2183,30 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// `runDetect` 的异步后续（与入口同属一条总流程）。必须主线程进 —— 预热 UI 状态要同步一次性设好。
     private func runDetectFlow(initial isInitial: Bool) {
         guard !vpnFrozen else { return }
+        // 仅 USB 模式：跳过全部局域网扫描，只刷新 USB 设备
+        if usbOnly {
+            warmingUp = false
+            scanRunning = false
+            redetecting = false
+            progressFilling = false
+            identifying = false
+            showFinishingText = false
+            scanPhase = ""
+            autoPaused = false
+            append("🔌 仅 USB 模式：跳过局域网扫描，刷新 USB 设备…")
+            if demo { updateHint(); return }
+            adbQueue.async { [weak self] in
+                guard let self else { return }
+                guard !self.healing, !self.vpnFrozen else { return }
+                let stale = Self.adbDevices(self.adbBin).filter { !$0.isUSB }.map(\.serial)
+                for addr in stale {
+                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                }
+                self.performRefresh()
+            }
+            updateHint()
+            return
+        }
         // 预热 UI 状态**同步一次性设好**（在进异步之前）：3.5 秒内界面纹丝不动，绝不改任何 @Published。
         redetecting = true
         devices = []
@@ -2270,7 +2314,9 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 重新探测：server 已在跑，直接起一下就行，不占用界面阶段
             _ = Shell.run(adbBin, ["start-server"], timeout: Timeout.adbShort)
         }
-        let list = pruneDeadDevices(Self.adbDevices(adbBin))
+        var raw = Self.adbDevices(adbBin)
+        if usbOnly { raw = raw.filter { $0.isUSB } }
+        let list = pruneDeadDevices(raw)
         identifyOnline(list)
         main {
             // 重新探测期间不把设备填回去，等扫描结束一次性列出
@@ -3098,6 +3144,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 图标怎么画的（`mergedRow` 里 `if m.usb != nil` / `if m.wireless != nil`），这里就怎么算，
     /// 判定与肉眼所见永远是同一份数据。
     var selectedLinkSupport: LinkSupport {
+        if usbOnly {
+            guard let row = selectedRow, row.usb != nil else { return .none }
+            return .usbOnly
+        }
         guard let row = selectedRow else { return .none }
         let usb = row.usb != nil
         let wifi = row.wireless != nil
@@ -3129,6 +3179,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     ///    那时设备栏还在搭台，不算「肉眼看见的真变化」。
     /// ⛔ 没有任何真实在线链路的行（纯握手占位 / 离线行）也不判定。
     func syncLinkMode() {
+        if usbOnly {
+            linkMode = .usb
+            return
+        }
         guard !linkEvalBlocked else { return }
         guard let row = selectedRow else { return }
         // 全是握手中占位或离线行 → 预填充，不判定
@@ -3159,6 +3213,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 用户点 2 号卡开关。
     /// 设备只支持一种方式 → 不动开关，冒一条顶部提示；否则正常切换。
     func toggleLinkMode() {
+        if usbOnly {
+            linkMode = .usb
+            showLinkTip("当前为仅 USB 模式，重启 App 可恢复 WiFi")
+            return
+        }
         switch selectedLinkSupport {
         case .usbOnly:
             linkMode = .usb
@@ -3321,6 +3380,23 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             hint = "已重置，点「开始探测」或重启 App 重新开始"
             return
         }
+        // 仅 USB 模式：不提示"正在准备切无线"等 WiFi 文案
+        if usbOnly {
+            let usbOnline = devices.filter { $0.isUSB && $0.online }.count
+            let usbTotal = devices.filter { $0.isUSB }.count
+            let picked = activeSerial != nil
+            if usbOnline > 1 && !picked {
+                hint = "\(usbOnline) 台 USB 设备在线，请点击「选用」"
+            } else if usbOnline > 0 {
+                hint = "已就绪 · 可投屏"
+            } else if usbTotal > 0 || !devices.isEmpty {
+                hint = "设备离线，请重新插线或点「重新探测」"
+            } else {
+                hint = "仅 USB 模式：请连接数据线"
+            }
+            busy = false
+            return
+        }
         if !wirelessDevices.isEmpty { wakeHint = false }     // 已经连上了，"可能息屏"就不成立了
         if wakeHint, wirelessDevices.isEmpty {
             hint = wakeHintText.isEmpty ? "设备可能息屏或休眠了，唤醒后重试" : wakeHintText
@@ -3373,6 +3449,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// ⚠️ 投屏期间照常更新在线状态，但跳过 WiFi 三要素 / tcpip 探测（tcpip 会掐断有线投屏）。
     private func checkUSBWifi(_ list: [Device], port: Int, specialPoll: Bool = false) -> Set<String> {
         guard !busy, !redetecting, !scanRunning, !identifying, !progressFilling else { return [] }
+        let usbOnly = self.usbOnly
         let oldPresence = presence
         var usbConfirmedIPs = Set<String>()
         var usbWifiAttempts: [(sn: String, usbSerial: String, ip: String, port: Int)] = []
@@ -3467,8 +3544,8 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             pendingIdentify.remove(key)
 
             // WiFi 三要素（WiFi 已连 + wlan0 有 IP + 与电脑同网段）：满足就同帧乐观上屏 WiFi。
-            // 投屏中跳过（tcpip 会掐断有线投屏）。
-            if !running, !st.hasWifi, !st.wifiProbeTried {
+            // 投屏中跳过（tcpip 会掐断有线投屏）；仅 USB 模式关闭所有 WiFi 相关探测。
+            if !usbOnly, !running, !st.hasWifi, !st.wifiProbeTried {
                 if !wifiConnected(serial: d.serial) {
                     debugLog("[USB检测] \(d.serial) 未连接 WiFi，放过")
                 } else {
@@ -3524,6 +3601,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         var wifiKeys = Set<String>()
         var wifiIPs: [String: String] = [:]
         for d in list where d.online || d.handshaking {
+            if usbOnly && !d.isUSB { continue }
             let key = deviceKey(d)
             if d.isUSB {
                 usbKeys.insert(key)
@@ -3643,6 +3721,10 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             debugLog("[USB状态] 投屏中：仅更新在线状态，跳过 USB→WiFi 探测")
             return usbConfirmedIPs
         }
+        // 仅 USB 模式：跳过全部 USB→WiFi 探测/连接
+        if usbOnly {
+            return usbConfirmedIPs
+        }
 
         // ③ 把本轮需要尝试的 USB→WiFi 连接排到本轮之后执行（不阻塞上屏；每台每次插线只一次）
         for t in usbWifiAttempts {
@@ -3660,19 +3742,22 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private func performUSBWifiAttempt(sn: String, usbSerial: String, ip: String, port: Int) {
         guard ready, !demo, !running, !busy,
               !redetecting, !scanRunning, !progressFilling, !identifying else { return }
-        guard !healing, !serverStuckNotified else { return }
+        guard !healing, !serverStuckNotified, !vpnFrozen, !usbOnly else { return }
         guard let st = presence[sn], st.hasUSB, st.hasWifi else { return }
         let addr = "\(ip):\(port)"
         var opened = LocalNetwork.portOpen(ip, port, timeoutMS: 300)
+        if vpnFrozen || usbOnly { return }
         if !opened {
             let tr = Shell.run(adbBin, ["-s", usbSerial, "tcpip", "\(port)"], timeout: Timeout.adbShort)
             debugLog("[USB检测] \(usbSerial) 已发 tcpip \(port)（status=\(tr.status)）")
             let deadline = Date().addingTimeInterval(2.5)
             while Date() < deadline {
+                if vpnFrozen || usbOnly { return }
                 if LocalNetwork.portOpen(ip, port, timeoutMS: 300) { opened = true; break }
                 Thread.sleep(forTimeInterval: 0.15)
             }
         }
+        if vpnFrozen || usbOnly { return }
         let cr = Shell.run(adbBin, ["connect", addr], timeout: Timeout.adbShort)
         let out = cr.output.lowercased()
         let ok = out.contains("connected to") && waitForAdbOnline(addr, timeout: 1.0)
@@ -4026,7 +4111,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     private var commandSerial: String? {
         if let s = activeSerial, devices.contains(where: { $0.serial == s && $0.online }) { return s }
         if let d = usbDevice { return d.serial }
-        if let r = record { return "\(r.ip):\(r.port)" }
+        if !usbOnly, let r = record { return "\(r.ip):\(r.port)" }
         return nil
     }
 
@@ -4086,7 +4171,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     /// 任一阶段（预热 / 重新探测 / 轮询网段扫描）判定真实 /24 命中 > 200 时调用。
     private func triggerVpnWarn(prefix: String, hits: Int) {
         vpnLock.lock()
-        if vpnFrozenFlag {
+        if vpnFrozenFlag || usbOnlyFlag {
             vpnLock.unlock()
             return
         }
@@ -4104,12 +4189,107 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
         }
     }
 
-    /// 点「知道了」：替用户走正常关闭流程（与 Cmd+Q 同一条路：NSApp.terminate → applicationWillTerminate → 清理退出）。
+    /// 点「关闭程序」：替用户走正常关闭流程（与 Cmd+Q 同一条路：NSApp.terminate → applicationWillTerminate → 清理退出）。
     func ackVpnWarn() {
         guard vpnFrozen, !vpnWarnClosing else { return }
         vpnWarnClosing = true
-        debugLog("[VPN] 用户点「知道了」→ 替用户正常关闭 App")
+        debugLog("[VPN] 用户点「关闭程序」→ 替用户正常关闭 App")
         NSApp.terminate(nil)
+    }
+
+    /// 点「使用USB」：解除 VPN 冻结，本次运行切换为仅 USB 模式（不落盘，重启 App 恢复）。
+    /// 立即踢出所有 WiFi 设备与无线状态、停掉所有 WiFi 相关功能；只允许 USB 设备留在设备栏。
+    func useUSBOnly() {
+        guard vpnFrozen, !vpnWarnClosing else { return }
+        vpnLock.lock()
+        vpnFrozenFlag = false
+        vpnWarnClosing = false
+        usbOnlyFlag = true
+        vpnLock.unlock()
+
+        autoPaused = false
+        usbOnlyShown = true
+        vpnWarnShown = false
+        linkMode = .usb
+        linkTip = nil
+        // 复位扫描进度/探测状态（弹窗可能打断在预热或轮询扫描中）
+        warmingUp = false
+        scanRunning = false
+        redetecting = false
+        progressFilling = false
+        identifying = false
+        showFinishingText = false
+        scanPhase = ""
+        busy = false
+        scanEpoch += 1
+        shownTickerOn = false
+        displayTickerOn = false
+        specialPollPending = false
+        pendingIdentify.removeAll()
+        pendingUSBDevices = []
+        pendingVerified = []
+        pendingUSBWifiRetry = []
+        scanUSBWifiSkipIPs.removeAll()
+        pendingUnreachable = []
+        discovered = []
+        pollScanInFlight = false
+        lastPollScanSig = ""
+        zombiePrefixes.removeAll()
+        wiredFallback = false
+        wiredReason = ""
+        wakeHint = false
+        wakeHintText = ""
+
+        // 踢出所有非 USB 的无线设备；设备列表只保留 USB
+        let wifiSerials = devices.filter { !$0.isUSB }.map(\.serial)
+        let keptUSB = devices.filter { $0.isUSB }
+        var removedRows = 0
+        for key in Array(presence.keys) {
+            guard var st = presence[key] else { continue }
+            if !st.hasUSB {
+                presence.removeValue(forKey: key)
+                removedRows += 1
+                continue
+            }
+            st.hasWifi = false
+            st.wifiDropPending = false
+            st.wifiFresh = false
+            st.wifiProbeTried = false
+            st.lastIP = ""
+            presence[key] = st
+        }
+        for k in Array(serialAlias.keys) where k.contains(":") {
+            serialAlias.removeValue(forKey: k)
+        }
+        devices = keptUSB
+        // 当前选中/已选不在保留的 USB 设备上 → 一并清空
+        let keptSerials = Set(keptUSB.map(\.serial))
+        let keptKeys = Set(keptUSB.map { deviceKey($0) })
+        if !userSelectedSerial.isEmpty && !keptKeys.contains(userSelectedSerial) {
+            userSelectedSerial = ""
+            targetSerial = ""
+            for k in Array(presence.keys) {
+                presence[k]?.isPicked = false
+            }
+        }
+        if !targetSerial.isEmpty && !keptSerials.contains(targetSerial) {
+            targetSerial = ""
+        }
+
+        if !demo && !wifiSerials.isEmpty {
+            adbQueue.async { [weak self] in
+                guard let self else { return }
+                guard !self.healing else { return }
+                for addr in wifiSerials {
+                    _ = Shell.run(self.adbBin, ["disconnect", addr], timeout: Timeout.adbShort)
+                    self.debugLog("[VPN] 已断开无线连接 \(addr)")
+                }
+            }
+        }
+        append("🔌 已切换为仅 USB 模式：本次运行关闭所有 WiFi 相关的功能，请用数据线连接手机")
+        debugLog("[VPN] 用户点「使用USB」→ 进入本次运行仅 USB 模式（不落盘、重启恢复；踢出 WiFi 行 \(removedRows) 个，断开无线连接 \(wifiSerials.count) 个）")
+        updateHint()
+        if !demo { refresh() }
     }
 
     /// 僵尸网段判定：一个 /24 里命中 > 200 一定是异常网络（VPN 隧道 / 防火墙全端口回 SYN-ACK），整段丢弃。
@@ -4257,6 +4437,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
     }
 
     func startScan(reason: String? = nil, prefilledHits: [String]? = nil) {
+        guard !vpnFrozen, !usbOnly else { return }
         if demo {
             append("🧪 DEMO：扫描用预置的两台模拟设备代替")
             scanRunning = true
@@ -4267,7 +4448,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             }
             return
         }
-        guard !vpnFrozen else { return }
+        guard !vpnFrozen, !usbOnly else { return }
         autoPaused = false                                     // 用户手动扫描 → 恢复自动探测
         guard ready, !scanRunning, !running else { return }   // 投屏期间不扫描
         scanEpoch += 1                                        // 新一轮扫描：上一轮残留的定时器全部作废
@@ -4357,7 +4538,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            guard !self.vpnFrozen else { return }
+            guard !self.vpnFrozen, !self.usbOnly else { return }
 
             var preList = Self.adbDevices(self.adbBin)
             if self.fakeUSB {
@@ -4486,7 +4667,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // ② 僵尸网段判定（幂等：僵尸 /24 已在预热排过并记在内存，扫网段时已跳过，
             //    这里再判一次什么也判不到，但保留可兜住"新装 VPN 产生新僵尸段"的意外情况）
             let liveHits = self.classifyZombies(found)
-            if self.vpnFrozen { return }
+            if self.vpnFrozen || self.usbOnly { return }
             self.debugLog("[僵尸判定后] liveHits=\(liveHits.count) 个：\(liveHits.joined(separator: ", "))")
 
             // ③ 只对真网段做 adb 确认，边确认边涨 N（N = USB 数 + 已确认的新设备数，只增不减）
@@ -4509,7 +4690,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 self.debugLog("[N] USB 设备 \(c.usbSerial) 的 WiFi \(c.ip):\(c.port) 预检命中（connect \(connText)）→ 直接加入上屏列表")
             }
             for ip in liveHits {
-                if self.vpnFrozen { return }
+                if self.vpnFrozen || self.usbOnly { return }
                 if self.scanUSBWifiSkipIPs.contains(ip) {
                     self.debugLog("[扫描] \(ip) 已由 USB 预检处理，跳过串行 WiFi 确认")
                     continue
@@ -4583,7 +4764,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             // 识别失败的地址按上一轮记录恢复成离线行（与 Windows 端同构）：
             // 不恢复的话，这一轮既不进 presence 也不进 verified，
             // 之后轮询的 C 规则会把它当「未认识的新设备」丢掉 → 设备栏这一行直接消失。
-            if self.vpnFrozen { return }
+            if self.vpnFrozen || self.usbOnly { return }
             self.restoreUnreachablePresence(unreachable)
             self.main { self.pendingUnreachable = unreachable }
             // 固定流程（界面节奏，与识别是否提前完成无关）：
@@ -4593,7 +4774,7 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
             //   ④ 「正在识别 N 台设备」按固定停留下限走一遍（假识别）
             //   ⑤ 设备栏 + 1号卡/2号卡 同一帧更新
             self.main {
-                guard !self.vpnFrozen else { return }
+                guard !self.vpnFrozen, !self.usbOnly else { return }
                 guard self.scanEpoch == epoch else { return }   // 被新一轮顶掉，本轮收尾作废
                 self.scanRunning = false
                 // 识别其实早在扫描阶段就完成了（N/型号/market 都已拿到），
@@ -5253,6 +5434,11 @@ private static func isNoiseSerial(_ serial: String) -> Bool {
                 append("⚠️ 选定的设备当前不可用，无法投屏（不会改投其他设备）")
             }
             debugLog("[投屏] 启动被拒：targetDevice 为空（userSelected=\(userSelectedSerial)）")
+            return
+        }
+        if usbOnly, !t.isUSB {
+            hint = "仅 USB 模式，请使用数据线连接手机"
+            append("⚠️ 当前为仅 USB 模式，不能使用无线投屏")
             return
         }
 

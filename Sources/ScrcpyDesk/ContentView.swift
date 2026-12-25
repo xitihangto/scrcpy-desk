@@ -1305,7 +1305,7 @@ struct ContentView: View {
         // 只有标题：刷新按钮已移除（状态本来就每 2 秒自动轮询，手动刷新是多余的入口）
         // 控制台 + 链路胶囊，整体水平居中
         HStack(spacing: 8) {
-            Text("控制台").font(.system(size: 13, weight: .bold))
+            Text(model.usbOnlyShown ? "控制台（仅USB模式）" : "控制台").font(.system(size: 13, weight: .bold))
                 // 2 号卡开关「无法切换」的提示（2026-12-15 用户定）：**绝对横移**到「控制台」文案位置、
                 // 水平绝对居中并盖住它，高度不变（仍上下居中）。
                 // ⚠️ 必须挂在「控制台」这个 Text 上、而不是工具栏上 ——
